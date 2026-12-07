@@ -1,0 +1,18 @@
+{
+  "id": "com.whysignage.player",
+  "version": "2.30.0",
+  "vendor": "WhySignage",
+  "type": "web",
+  "main": "index.html",
+  "title": "WhySignage Player",
+  "icon": "brand/whysignage-icon-dark.svg",
+  "largeIcon": "brand/whysignage-icon-dark.svg",
+  "iconColor": "#0B101B",
+  "bgColor": "#0B101B",
+  "disableBackHistoryAPI": true,
+  "supportsAudio": true,
+  "requiredPermissions": [
+    "time.query",
+    "system.query"
+  ]
+}

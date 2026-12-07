@@ -1,0 +1,19 @@
+{
+  "name": "WhySignage Player",
+  "short_name": "WhySignage",
+  "description": "Zero-Config Store-First Digital Signage Player (AGPLv3, Offline-First, PQC v2)",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#0B101B",
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "./brand/whysignage-icon-dark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

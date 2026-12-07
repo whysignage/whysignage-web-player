@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sssp_config>
+  <app>
+    <name>WhySignage Player</name>
+    <version>2.30.0</version>
+    <url>https://player.whysignage.com/index.html</url>
+    <auto_start>true</auto_start>
+    <network_check>false</network_check>
+    <offline_cache>true</offline_cache>
+  </app>
+</sssp_config>

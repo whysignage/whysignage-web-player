@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:web
+      - run: npm run build:tizen
+      - run: npm run build:webos
+      - run: npm audit --audit-level=high
+      - name: Verify Tizen WGT & WebOS staging artifacts
+        run: |
+          test -f dist/web/manifest.webmanifest
+          test -f dist/web/sw.js
+          test -f dist/whysignage-tizen.wgt
+          test -f dist/webos/appinfo.json

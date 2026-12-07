@@ -1,0 +1,37 @@
+{
+  "name": "@whysignage/web-player",
+  "version": "2.30.0",
+  "description": "WhySignage AGPLv3 Web Player & PQC v2 hybrid signature verifier (@noble/curves + @noble/post-quantum ML-DSA-65)",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "main": "./dist/lib/whysignage-web-player.js",
+  "module": "./dist/lib/whysignage-web-player.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/lib/whysignage-web-player.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:web": "vite build && node scripts/build-targets.mjs web",
+    "build:tizen": "npm run build:web && node scripts/build-targets.mjs tizen",
+    "build:webos": "npm run build:web && node scripts/build-targets.mjs webos",
+    "build": "npm run build:web && tsc --emitDeclarationOnly --declaration --outDir dist",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.0",
+    "@noble/post-quantum": "^0.5.4",
+    "hls.js": "^1.6.15"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vite": "^8.0.0",
+    "vitest": "^4.1.12"
+  }
+}

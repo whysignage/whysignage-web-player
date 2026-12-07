@@ -1,0 +1,130 @@
+import type { DeviceCapabilitiesEnvelope } from './capabilities';
+import type { SntpClock } from './sync';
+
+export type TelemetryWarningCode =
+  | 'UNSUPPORTED_RTSP'
+  | 'DECODER_LIMIT_FALLBACK'
+  | 'STORAGE_QUOTA_WARNING'
+  | 'TAMPER_DETECTED';
+
+export interface WebTelemetryPayload {
+  app_version: string;
+  ntp_offset_ms: number;
+  decode_errors: number;
+  capability_warnings: TelemetryWarningCode[];
+  device_capabilities: DeviceCapabilitiesEnvelope;
+  screen_resolution: string;
+}
+
+export interface TransportOptions {
+  wsUrl: string;
+  capabilities: DeviceCapabilitiesEnvelope;
+  clock: SntpClock;
+  heartbeatIntervalMs?: number;
+  onMessage?: (type: string, payload: unknown) => void;
+}
+
+/**
+ * WebSocket transport with exponential reconnect backoff, 5-sample SNTP clock
+ * ping/pong sync, and unified `device_capabilities` + fallback warning heartbeat.
+ */
+export class SignageTransport {
+  private ws: WebSocket | null = null;
+  private reconnectAttempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private closed = false;
+  private readonly warnings = new Set<TelemetryWarningCode>();
+  private decodeErrors = 0;
+
+  constructor(private readonly opts: TransportOptions) {}
+
+  reportWarning(code: TelemetryWarningCode): void {
+    this.warnings.add(code);
+    if (code === 'DECODER_LIMIT_FALLBACK') {
+      this.decodeErrors++;
+    }
+  }
+
+  clearWarnings(): void {
+    this.warnings.clear();
+  }
+
+  buildHeartbeatPayload(): WebTelemetryPayload {
+    return {
+      app_version: '2.30.0',
+      ntp_offset_ms: this.opts.clock.offsetMs,
+      decode_errors: this.decodeErrors,
+      capability_warnings: [...this.warnings],
+      device_capabilities: this.opts.capabilities,
+      screen_resolution:
+        typeof screen !== 'undefined' ? `${screen.width}x${screen.height}` : '1920x1080',
+    };
+  }
+
+  connect(): void {
+    if (typeof WebSocket === 'undefined') return;
+    this.closed = false;
+    this.ws = new WebSocket(this.opts.wsUrl);
+    this.ws.onopen = () => {
+      this.reconnectAttempt = 0;
+      this.send('sntp_ping', { t1_ms: Date.now() });
+      this.send('telemetry', this.buildHeartbeatPayload());
+      this.heartbeatTimer = setInterval(() => {
+        this.send('telemetry', this.buildHeartbeatPayload());
+      }, this.opts.heartbeatIntervalMs ?? 30_000);
+    };
+    this.ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as { type?: string; payload?: unknown };
+        if (msg.type === 'sntp_pong' && msg.payload && typeof msg.payload === 'object') {
+          const p = msg.payload as Record<string, number>;
+          if (p.t1_ms && p.t2_ms && p.t3_ms) {
+            this.opts.clock.recordSample({
+              t1ClientSendMs: p.t1_ms,
+              t2ServerRecvMs: p.t2_ms,
+              t3ServerSendMs: p.t3_ms,
+              t4ClientRecvMs: Date.now(),
+            });
+          }
+          return;
+        }
+        if (msg.type) {
+          this.opts.onMessage?.(msg.type, msg.payload);
+        }
+      } catch {
+        // Ignore malformed frames
+      }
+    };
+    this.ws.onclose = () => {
+      if (this.heartbeatTimer) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
+      }
+      if (!this.closed) {
+        const delayMs = Math.min(30_000, 1000 * Math.pow(2, this.reconnectAttempt++));
+        this.reconnectTimer = setTimeout(() => this.connect(), delayMs);
+      }
+    };
+  }
+
+  send(type: string, payload: unknown): boolean {
+    if (!this.ws || this.ws.readyState !== 1) return false;
+    this.ws.send(
+      JSON.stringify({
+        type,
+        timestamp_utc: new Date().toISOString(),
+        payload,
+      }),
+    );
+    return true;
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.ws?.close();
+    this.ws = null;
+  }
+}
