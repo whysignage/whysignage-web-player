@@ -1,6 +1,24 @@
-# WhySignage Web Player (`@whysignage/web-player`)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/whysignage-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="brand/whysignage-logo-light.svg">
+    <img alt="WhySignage Logo" src="brand/whysignage-logo-light.svg" width="420">
+  </picture>
+</p>
 
-AGPLv3 **Smart TV & Universal Browser Signage Player** with **Hybrid Post-Quantum Cryptography (PQC v2)** (`Ed25519 + FIPS 204 ML-DSA-65`).
+<h3 align="center">Smart TV (Samsung Tizen, LG webOS) &amp; Universal Browser Signage Player with Hybrid PQC v2</h3>
+
+<p align="center">
+  <a href="https://github.com/whysignage/whysignage-web-player/actions/workflows/ci.yml"><img src="https://github.com/whysignage/whysignage-web-player/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-AGPLv3%20%2B%20Commercial-blue.svg" alt="License: AGPLv3 + Commercial"></a>
+  <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/Release-v2.30.0-emerald.svg" alt="Release v2.30.0"></a>
+</p>
+
+---
+
+**WhySignage Web Player** (`@whysignage/web-player`) is the AGPLv3 **Smart TV & Universal Browser Signage Player** for **[WhySignage](https://github.com/whysignage/whysignage-core)** with **Hybrid Post-Quantum Cryptography (PQC v2)** (`Ed25519 + FIPS 204 ML-DSA-65`).
+
+> Running a fleet and don't want to self-host the server? Connect your players to **[WhySignage Cloud](https://cloud.whysignage.com)**.
 
 ## Supported Targets
 
@@ -10,8 +28,9 @@ AGPLv3 **Smart TV & Universal Browser Signage Player** with **Hybrid Post-Quantu
 
 ## Key Architecture & Security Guarantees
 
-- **Zero-Compromise PQC Hybrid v2 (`Ed25519 + ML-DSA-65`)**: Dual-signature verification via `@noble/curves` + lazy-loaded `@noble/post-quantum` with anti-downgrade, strict base64url, replay-sequence tracking, and compact Pairing QR v2 + 40-bit SAS.
-- **Pre-Playback SHA-256 Integrity Gate**: Every cached offline asset in IndexedDB is re-hashed before playback; mismatch immediately deletes the corrupted blob and emits `TAMPER_DETECTED`.
+- **Zero-Compromise PQC Hybrid v2 (`Ed25519 + ML-DSA-65`)**: Dual-signature verification via `@noble/curves` + lazy-loaded `@noble/post-quantum` inside an off-main-thread Web Worker (`PqcVerifierClient`) with anti-downgrade, strict base64url, replay-sequence tracking, and compact Pairing QR v2 + 40-bit SAS.
+- **Pre-Playback SHA-256 & SHA-384 Integrity Gate**: Every cached offline asset in IndexedDB is re-hashed before playback; mismatch immediately deletes the corrupted blob and emits `TAMPER_DETECTED`.
+- **In-Store Radio & Ambient Audio Layer**: `AudioLayerController` supports **Radio Granellìk In-Store** and HTTP audio streams with spot-break `ducking` / `pause` policies, clean `icy_boundary_timeshift` fallback, and browser autoplay gesture recovery.
 - **Deterministic SNTP Multi-Zone Sync**: 5-sample median clock offset + epoch-aligned playlist positioning (`computeDeterministicPosition`).
 - **Smart TV Memory & Decoder Safety**: `VideoPool` bounds hardware `<video>` slots to `max_concurrent_videos`, cleanly tears down `hls.js` and `video.removeAttribute('src'); video.load()`, and falls back to poster frames with `DECODER_LIMIT_FALLBACK` (plus `UNSUPPORTED_RTSP` for RTSP zones).
 
@@ -25,6 +44,12 @@ npm run build:web
 npm run build:tizen
 npm run build:webos
 ```
+
+## WhySignage Repository Ecosystem
+
+- **Control Plane & Server:** [`whysignage/whysignage-core`](https://github.com/whysignage/whysignage-core) (AGPLv3 + Commercial)
+- **Native Flutter Player:** [`whysignage/whysignage-player`](https://github.com/whysignage/whysignage-player) (AGPLv3 + Commercial — Linux, Windows, macOS, Android, Android TV / Fire TV & iOS)
+- **Plugin SDK & Official Plugins:** [`whysignage/whysignage-sdk`](https://github.com/whysignage/whysignage-sdk) (MIT — includes Radio Granellìk In-Store)
 
 ## Licensing
 
