@@ -28,6 +28,7 @@ export class AudioLayerController {
   private baseVolume = 0.7;
   private duckVolume = 0.25;
   private gestureRequired = false;
+  private emergencyMuted = false;
   private currentConfig: AudioPlayConfig | null = null;
 
   constructor(
@@ -42,6 +43,10 @@ export class AudioLayerController {
 
   get needsGesture(): boolean {
     return this.gestureRequired;
+  }
+
+  get isEmergencyMuted(): boolean {
+    return this.emergencyMuted;
   }
 
   get currentVolume(): number {
@@ -104,9 +109,25 @@ export class AudioLayerController {
   }
 
   endSpotBreak(): void {
-    if (!this.audio) return;
+    if (!this.audio || this.emergencyMuted) return;
     this.audio.volume = this.baseVolume;
     if (this.audio.paused) {
+      void this.attemptPlay();
+    }
+  }
+
+  muteForEmergency(): void {
+    this.emergencyMuted = true;
+    if (!this.audio) return;
+    this.audio.volume = 0;
+    this.audio.pause();
+  }
+
+  restoreAfterEmergency(): void {
+    this.emergencyMuted = false;
+    if (!this.audio) return;
+    this.audio.volume = this.baseVolume;
+    if (this.audio.paused && this.currentConfig) {
       void this.attemptPlay();
     }
   }
