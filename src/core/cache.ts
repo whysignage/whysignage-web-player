@@ -182,6 +182,19 @@ export class OfflineMediaCache {
     return sum;
   }
 
+  async has(expectedSha256: string): Promise<boolean> {
+    const norm = expectedSha256.trim().toLowerCase();
+    if (!norm) return false;
+    return (await this.backend.get(norm)) !== null;
+  }
+
+  async deleteBlob(sha256Hex: string): Promise<void> {
+    const norm = sha256Hex.trim().toLowerCase();
+    if (!norm) return;
+    await this.backend.del(norm);
+    this.index.delete(norm);
+  }
+
   async putVerifiedBlob(expectedSha256: string, bytes: Uint8Array): Promise<void> {
     const norm = expectedSha256.trim().toLowerCase();
     const actual = sha256HexLower(bytes);
