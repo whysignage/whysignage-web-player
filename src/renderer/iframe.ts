@@ -3,12 +3,15 @@ const ALLOWED_SDK_MESSAGE_TYPES = new Set([
   'whysignage:telemetry',
   'whysignage:next',
   'whysignage:log',
+  'whysignage:widget_event',
+  'whysignage:deeplink',
 ]);
 
 export interface IframeRenderOptions {
   src: string;
   allowedOrigin?: string;
   sandboxFlags?: string;
+  allowPermissions?: string;
   onSdkMessage?: (type: string, payload: unknown) => void;
 }
 
@@ -27,6 +30,9 @@ export class IframeZoneRenderer {
       'sandbox',
       opts.sandboxFlags ?? 'allow-scripts allow-same-origin',
     );
+    if (opts.allowPermissions) {
+      iframe.setAttribute('allow', opts.allowPermissions);
+    }
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = '0';

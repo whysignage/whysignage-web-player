@@ -11,13 +11,14 @@ import {
 } from './i18n';
 
 export interface OnboardingViewCallbacks {
-  onSubmitPairing: (serverUrl: string, confirmationCode: string) => Promise<void>;
+  onSubmitPairing: (serverUrl: string, confirmationCode: string, serverId?: string) => Promise<void>;
   onRetryAudioGesture?: () => Promise<void>;
   onStartDemo?: () => void;
 }
 
 export interface OnboardingStateView {
   serverUrl: string;
+  serverId?: string;
   confirmationCode: string;
   statusMessage: string;
   identity?: WebDeviceIdentity;
@@ -32,6 +33,7 @@ export interface OnboardingStateView {
  */
 export class OnboardingOverlay {
   private container: HTMLElement | null = null;
+  private statusBoxEl: HTMLElement | null = null;
   private focusableEls: HTMLElement[] = [];
   private focusIndex = 0;
 
@@ -106,6 +108,14 @@ export class OnboardingOverlay {
     serverInput.setAttribute('aria-label', str.serverUrlAria);
     serverInput.style.cssText = fieldStyle();
 
+    const serverIdInput = document.createElement('input');
+    serverIdInput.type = 'text';
+    serverIdInput.required = true;
+    serverIdInput.placeholder = str.serverIdPlaceholder;
+    serverIdInput.value = state.serverId ?? '';
+    serverIdInput.setAttribute('aria-label', str.serverIdLabel);
+    serverIdInput.style.cssText = fieldStyle();
+
     const codeInput = document.createElement('input');
     codeInput.type = 'text';
     codeInput.placeholder = str.codePlaceholder;
@@ -118,7 +128,13 @@ export class OnboardingOverlay {
     pairBtn.textContent = str.pairButton;
     pairBtn.style.cssText = buttonStyle('#2563EB', '#FFFFFF');
     pairBtn.onclick = () => {
-      void this.callbacks.onSubmitPairing(serverInput.value.trim(), codeInput.value.trim());
+      const sUrl = serverInput.value.trim();
+      const sId = serverIdInput.value.trim();
+      if (!sId) {
+        this.setStatus(str.serverIdRequiredError);
+        return;
+      }
+      void this.callbacks.onSubmitPairing(sUrl, codeInput.value.trim(), sId);
     };
 
     langSelect.onchange = () => {
@@ -127,6 +143,7 @@ export class OnboardingOverlay {
       this.mount(root, {
         ...state,
         serverUrl: serverInput.value,
+        serverId: serverIdInput.value,
         confirmationCode: codeInput.value,
         locale: next,
       });
@@ -134,6 +151,8 @@ export class OnboardingOverlay {
 
     card.appendChild(labelEl(str.serverUrlLabel));
     card.appendChild(serverInput);
+    card.appendChild(labelEl(str.serverIdLabel));
+    card.appendChild(serverIdInput);
     card.appendChild(labelEl(str.codeLabel));
     card.appendChild(codeInput);
 
@@ -141,7 +160,7 @@ export class OnboardingOverlay {
     actions.style.cssText = 'display:flex;gap:12px;margin-top:16px;flex-wrap:wrap;';
     actions.appendChild(pairBtn);
 
-    const focusables: HTMLElement[] = [serverInput, codeInput, pairBtn];
+    const focusables: HTMLElement[] = [serverInput, serverIdInput, codeInput, pairBtn];
 
     if (this.callbacks.onStartDemo) {
       const demoBtn = document.createElement('button');
@@ -183,6 +202,7 @@ export class OnboardingOverlay {
       statusBox.appendChild(qrLine);
     }
     card.appendChild(statusBox);
+    this.statusBoxEl = statusBox;
 
     wrap.appendChild(card);
     root.appendChild(wrap);
@@ -190,6 +210,12 @@ export class OnboardingOverlay {
     this.focusableEls = focusables;
     this.focusIndex = 0;
     this.applyFocus();
+  }
+
+  setStatus(message: string): void {
+    if (this.statusBoxEl) {
+      this.statusBoxEl.textContent = message;
+    }
   }
 
   moveFocus(delta: number): void {
@@ -220,6 +246,7 @@ export class OnboardingOverlay {
       this.container.parentNode.removeChild(this.container);
     }
     this.container = null;
+    this.statusBoxEl = null;
     this.focusableEls = [];
   }
 }

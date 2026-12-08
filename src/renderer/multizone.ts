@@ -5,8 +5,17 @@ import type { TelemetryWarningCode } from '../core/transport';
 import { ImageZoneRenderer } from './image';
 import { IframeZoneRenderer } from './iframe';
 import { VideoPool } from './video-pool';
+import { WayfinderZoneRenderer, type WayfinderBuilding } from './wayfinder';
+import type { WebPlayerLocale } from '../ui/i18n';
 
-export type ZoneMediaType = 'image' | 'video' | 'hls' | 'rtsp' | 'html5' | 'plugin';
+export type ZoneMediaType =
+  | 'image'
+  | 'video'
+  | 'hls'
+  | 'rtsp'
+  | 'html5'
+  | 'plugin'
+  | 'wayfinder';
 
 export interface ZonePlaylistItem {
   assetId: string;
@@ -14,7 +23,11 @@ export interface ZonePlaylistItem {
   url: string;
   sha256?: string;
   durationMs: number;
+  infinite?: boolean;
   fallbackPosterUrl?: string;
+  wayfinderBuildingId?: string;
+  wayfinderBuilding?: WayfinderBuilding;
+  allowPermissions?: string;
 }
 
 export interface ZoneLayoutSpec {
@@ -36,7 +49,12 @@ export interface MultizoneOptions {
   videoPool: VideoPool;
   imageRenderer?: ImageZoneRenderer;
   iframeRenderer?: IframeZoneRenderer;
+  wayfinderRenderer?: WayfinderZoneRenderer;
+  wayfinderBuildingsById?: Record<string, WayfinderBuilding>;
+  serverBaseUrl?: string;
+  locale?: WebPlayerLocale;
   onWarning?: (code: TelemetryWarningCode, detail?: string) => void;
+  onSdkMessage?: (zoneId: string, type: string, payload: unknown) => void;
 }
 
 export function isRtspSource(item: Pick<ZonePlaylistItem, 'type' | 'url'>): boolean {
@@ -51,11 +69,30 @@ export function isRtspSource(item: Pick<ZonePlaylistItem, 'type' | 'url'>): bool
 export class MultizoneCompositor {
   private readonly imageRenderer: ImageZoneRenderer;
   private readonly iframeRenderer: IframeZoneRenderer;
+  private readonly wayfinderRenderer: WayfinderZoneRenderer;
   private readonly zoneContainers = new Map<string, HTMLElement>();
+  private readonly zoneTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly opts: MultizoneOptions) {
     this.imageRenderer = opts.imageRenderer ?? new ImageZoneRenderer();
     this.iframeRenderer = opts.iframeRenderer ?? new IframeZoneRenderer();
+    this.wayfinderRenderer = opts.wayfinderRenderer ?? new WayfinderZoneRenderer();
+  }
+
+  updateRuntimeOptions(partial: {
+    wayfinderBuildingsById?: Record<string, WayfinderBuilding>;
+    serverBaseUrl?: string;
+    locale?: WebPlayerLocale;
+  }): void {
+    if (partial.wayfinderBuildingsById !== undefined) {
+      this.opts.wayfinderBuildingsById = partial.wayfinderBuildingsById;
+    }
+    if (partial.serverBaseUrl !== undefined) {
+      this.opts.serverBaseUrl = partial.serverBaseUrl;
+    }
+    if (partial.locale !== undefined) {
+      this.opts.locale = partial.locale;
+    }
   }
 
   async renderZones(root: HTMLElement | null, zones: ZoneLayoutSpec[]): Promise<void> {
@@ -84,14 +121,36 @@ export class MultizoneCompositor {
         this.zoneContainers.set(zone.zoneId, zoneEl);
       }
 
-      const durations = zone.items.map((it) => it.durationMs);
-      const pos = computeDeterministicPosition(
-        nowUtc,
-        zone.epochAnchorMs ?? 0,
-        durations,
-      );
-      const item = zone.items[pos.itemIndex] ?? zone.items[0];
-      await this.renderItem(zone.zoneId, zoneEl, item, pos.offsetMs / 1000);
+      await this.renderZoneSlot(zone, zoneEl, nowUtc);
+    }
+  }
+
+  private async renderZoneSlot(
+    zone: ZoneLayoutSpec,
+    zoneEl: HTMLElement | null,
+    nowUtcMs: number,
+  ): Promise<void> {
+    const existingTimer = this.zoneTimers.get(zone.zoneId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.zoneTimers.delete(zone.zoneId);
+    }
+    const durations = zone.items.map((it) => it.durationMs);
+    const pos = computeDeterministicPosition(
+      nowUtcMs,
+      zone.epochAnchorMs ?? 0,
+      durations,
+    );
+    const item = zone.items[pos.itemIndex] ?? zone.items[0];
+    await this.renderItem(zone.zoneId, zoneEl, item, pos.offsetMs / 1000);
+
+    if (zone.items.length > 1 && !item.infinite) {
+      const remainingMs = Math.max(1000, item.durationMs - pos.offsetMs);
+      const timer = setTimeout(() => {
+        if (!this.zoneContainers.has(zone.zoneId) && zoneEl !== null) return;
+        void this.renderZoneSlot(zone, zoneEl, this.opts.clock.nowUtcMs());
+      }, remainingMs);
+      this.zoneTimers.set(zone.zoneId, timer);
     }
   }
 
@@ -148,9 +207,28 @@ export class MultizoneCompositor {
       return;
     }
 
+    if (item.type === 'wayfinder') {
+      const buildings = this.opts.wayfinderBuildingsById ?? {};
+      const resolvedBuilding =
+        item.wayfinderBuilding ??
+        (item.wayfinderBuildingId ? buildings[item.wayfinderBuildingId] : undefined) ??
+        Object.values(buildings)[0];
+      this.wayfinderRenderer.mount(container, zoneId, {
+        building: resolvedBuilding,
+        buildingId: item.wayfinderBuildingId ?? resolvedBuilding?.id,
+        serverBaseUrl: this.opts.serverBaseUrl,
+        locale: this.opts.locale,
+      });
+      return;
+    }
+
     if (item.type === 'html5' || item.type === 'plugin') {
       this.iframeRenderer.mount(container, zoneId, {
         src: resolvedSrc,
+        allowPermissions: item.allowPermissions,
+        onSdkMessage: this.opts.onSdkMessage
+          ? (type, payload) => this.opts.onSdkMessage?.(zoneId, type, payload)
+          : undefined,
       });
       return;
     }
@@ -166,9 +244,14 @@ export class MultizoneCompositor {
   }
 
   dispose(): void {
+    for (const timer of this.zoneTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.zoneTimers.clear();
     this.opts.videoPool.disposeAll();
     this.imageRenderer.disposeAll();
     this.iframeRenderer.disposeAll();
+    this.wayfinderRenderer.disposeAll();
     for (const el of this.zoneContainers.values()) {
       if (el.parentNode && typeof el.parentNode.removeChild === 'function') {
         el.parentNode.removeChild(el);

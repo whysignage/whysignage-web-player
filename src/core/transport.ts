@@ -17,7 +17,7 @@ export interface WebTelemetryPayload {
 }
 
 export interface TransportOptions {
-  wsUrl: string;
+  wsUrl: string | (() => string);
   capabilities: DeviceCapabilitiesEnvelope;
   clock: SntpClock;
   heartbeatIntervalMs?: number;
@@ -65,7 +65,8 @@ export class SignageTransport {
   connect(): void {
     if (typeof WebSocket === 'undefined') return;
     this.closed = false;
-    this.ws = new WebSocket(this.opts.wsUrl);
+    const url = typeof this.opts.wsUrl === 'function' ? this.opts.wsUrl() : this.opts.wsUrl;
+    this.ws = new WebSocket(url);
     this.ws.onopen = () => {
       this.reconnectAttempt = 0;
       this.send('sntp_ping', { t1_ms: Date.now() });
