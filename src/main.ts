@@ -114,6 +114,14 @@ export async function bootstrapWebPlayer(root: HTMLElement): Promise<void> {
         wsUrl: `${wsProto}://${wsHost}/api/v1/ws/device`,
         capabilities,
         clock,
+        onMessage: (type, msgPayload) => {
+          const p = (msgPayload && typeof msgPayload === 'object' ? msgPayload : {}) as Record<string, unknown>;
+          if (type === 'emergency_alert' && p.mute_radio !== false) {
+            audioLayer.muteForEmergency();
+          } else if (type === 'emergency_cleared') {
+            audioLayer.restoreAfterEmergency();
+          }
+        },
       });
       transport.connect();
     },
