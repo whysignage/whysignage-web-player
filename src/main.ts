@@ -6,6 +6,7 @@ import {
   generateWebDeviceIdentity,
   type WebDeviceIdentity,
 } from './core/pairing';
+import { WebScanAndCheckEngine } from './core/scan-and-check';
 import { SntpClock } from './core/sync';
 import { SignageTransport, type TelemetryWarningCode } from './core/transport';
 import type { PlatformAdapter } from './platform/adapter';
@@ -16,7 +17,10 @@ import { AudioLayerController } from './renderer/audio-layer';
 import { MultizoneCompositor } from './renderer/multizone';
 import { VideoPool } from './renderer/video-pool';
 import { DiagnosticsOverlay } from './ui/diagnostics';
-import { EcoBlackoutController } from './ui/eco-blackout';
+import {
+  EcoBlackoutController,
+  shouldApplyPowerControlForDevice,
+} from './ui/eco-blackout';
 import { OnboardingOverlay } from './ui/onboarding';
 
 const IDENTITY_STORAGE_KEY = 'whysignage_web_identity_v2';
@@ -42,6 +46,50 @@ function saveIdentity(identity: WebDeviceIdentity): void {
   } catch {
     // Ignore quota failures
   }
+}
+
+export function dispatchTransportMessage(opts: {
+  type: string;
+  msgPayload: unknown;
+  ownDeviceId?: string;
+  audioLayer: AudioLayerController;
+  ecoBlackout: EcoBlackoutController;
+  compositor?: MultizoneCompositor;
+  onPlaylistSwitch?: (payload: Record<string, unknown>) => void;
+}): boolean {
+  const p = (
+    opts.msgPayload && typeof opts.msgPayload === 'object'
+      ? opts.msgPayload
+      : {}
+  ) as Record<string, unknown>;
+  if (opts.type === 'emergency_alert' && p.mute_radio !== false) {
+    opts.audioLayer.muteForEmergency();
+    return true;
+  }
+  if (opts.type === 'emergency_cleared') {
+    opts.audioLayer.restoreAfterEmergency();
+    return true;
+  }
+  if (opts.type === 'power_control' || opts.type === 'dim_level') {
+    if (!shouldApplyPowerControlForDevice(p.device_id, opts.ownDeviceId)) {
+      return false;
+    }
+    const state = opts.ecoBlackout.applyPowerControl({
+      device_id: typeof p.device_id === 'string' ? p.device_id : undefined,
+      action: typeof p.action === 'string' ? p.action : 'dim',
+      brightness_pct:
+        typeof p.brightness_pct === 'number' ? p.brightness_pct : undefined,
+      protocol: typeof p.protocol === 'string' ? p.protocol : undefined,
+    });
+    opts.compositor?.broadcastToIframes('whysignage:eco_power_state', state);
+    return true;
+  }
+  if (opts.type === 'playlist_switch') {
+    opts.onPlaylistSwitch?.(p);
+    opts.compositor?.broadcastToIframes('whysignage:playlist_switch', p);
+    return true;
+  }
+  return false;
 }
 
 export async function bootstrapWebPlayer(root: HTMLElement): Promise<void> {
@@ -87,6 +135,23 @@ export async function bootstrapWebPlayer(root: HTMLElement): Promise<void> {
 
   const diagnostics = new DiagnosticsOverlay();
   const ecoBlackout = new EcoBlackoutController();
+  const scanEngine = new WebScanAndCheckEngine({
+    onLookup: (res) => {
+      compositor.broadcastToIframes('whysignage:barcode_scanned', {
+        barcode: res.barcode,
+        found: res.found,
+        product: res.product,
+        latency_ms: res.latencyMs,
+      });
+    },
+  });
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('keydown', (ev: KeyboardEvent) => {
+      if (ev && typeof ev.key === 'string') {
+        scanEngine.handleKeyEvent(ev.key);
+      }
+    });
+  }
 
   let identity = loadStoredIdentity();
   if (!identity) {
@@ -117,18 +182,14 @@ export async function bootstrapWebPlayer(root: HTMLElement): Promise<void> {
         capabilities,
         clock,
         onMessage: (type, msgPayload) => {
-          const p = (msgPayload && typeof msgPayload === 'object' ? msgPayload : {}) as Record<string, unknown>;
-          if (type === 'emergency_alert' && p.mute_radio !== false) {
-            audioLayer.muteForEmergency();
-          } else if (type === 'emergency_cleared') {
-            audioLayer.restoreAfterEmergency();
-          } else if (type === 'power_control' || type === 'dim_level') {
-            ecoBlackout.applyPowerControl({
-              action: typeof p.action === 'string' ? p.action : type === 'dim_level' ? 'dim' : 'dim',
-              brightness_pct: typeof p.brightness_pct === 'number' ? p.brightness_pct : undefined,
-              protocol: typeof p.protocol === 'string' ? p.protocol : undefined,
-            });
-          }
+          dispatchTransportMessage({
+            type,
+            msgPayload,
+            ownDeviceId: identity?.deviceId,
+            audioLayer,
+            ecoBlackout,
+            compositor,
+          });
         },
       });
       transport.connect();

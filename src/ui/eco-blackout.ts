@@ -1,7 +1,26 @@
 export interface EcoPowerControlPayload {
+  device_id?: string;
   action?: 'power_off' | 'power_on' | 'dim' | string;
   brightness_pct?: number;
   protocol?: string;
+}
+
+/**
+ * Evaluates whether an incoming workspace power_control / dim_level broadcast targets this device.
+ */
+export function shouldApplyPowerControlForDevice(
+  targetDeviceId: unknown,
+  ownDeviceId?: string,
+): boolean {
+  const target = typeof targetDeviceId === 'string' ? targetDeviceId.trim() : '';
+  if (!target || target === '*' || target.toLowerCase() === 'all') {
+    return true;
+  }
+  const own = typeof ownDeviceId === 'string' ? ownDeviceId.trim() : '';
+  if (!own) {
+    return false;
+  }
+  return target === own;
 }
 
 /**
