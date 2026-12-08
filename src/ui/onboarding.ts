@@ -1,5 +1,14 @@
 import type { DeviceCapabilitiesEnvelope } from '../core/capabilities';
 import type { WebDeviceIdentity } from '../core/pairing';
+import {
+  WEB_PLAYER_LOCALES,
+  detectWebPlayerLocale,
+  getWebPlayerStrings,
+  isRtlLocale,
+  normalizeWebPlayerLocale,
+  saveWebPlayerLocale,
+  type WebPlayerLocale,
+} from './i18n';
 
 export interface OnboardingViewCallbacks {
   onSubmitPairing: (serverUrl: string, confirmationCode: string) => Promise<void>;
@@ -14,6 +23,7 @@ export interface OnboardingStateView {
   identity?: WebDeviceIdentity;
   qrUri?: string;
   needsAudioGesture?: boolean;
+  locale?: WebPlayerLocale;
 }
 
 /**
@@ -32,14 +42,18 @@ export class OnboardingOverlay {
 
   mount(root: HTMLElement, state: OnboardingStateView): void {
     this.unmount();
+    const activeLocale = normalizeWebPlayerLocale(state.locale ?? detectWebPlayerLocale());
+    const str = getWebPlayerStrings(activeLocale);
     const isTv = this.capabilities.capabilities.remote_dpad;
     const pad = isTv ? '5%' : '24px';
 
     const wrap = document.createElement('div');
     wrap.id = 'whysignage-onboarding';
+    wrap.dir = isRtlLocale(activeLocale) ? 'rtl' : 'ltr';
+    wrap.lang = activeLocale;
     wrap.style.cssText = `
       position:fixed;inset:0;background:#0B0F19;color:#F8FAFC;
-      font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+      font-family:'Hiragino Sans','Noto Sans JP',system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
       display:flex;align-items:center;justify-content:center;
       padding:${pad};box-sizing:border-box;z-index:9000;
     `;
@@ -51,41 +65,76 @@ export class OnboardingOverlay {
     `;
 
     const header = document.createElement('div');
-    header.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
-        <span style="font-size:22px;font-weight:700;letter-spacing:-0.02em">WhySignage Web Player</span>
-        <span style="font-size:12px;padding:4px 10px;border-radius:999px;background:#1E293B;color:#93C5FD">
-          ${this.capabilities.platform.toUpperCase()} · PQC v2
-        </span>
-      </div>
-    `;
+    header.style.cssText =
+      'display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap;';
+
+    const titleEl = document.createElement('span');
+    titleEl.style.cssText = 'font-size:22px;font-weight:700;letter-spacing:-0.02em';
+    titleEl.textContent = str.title;
+
+    const rightMeta = document.createElement('div');
+    rightMeta.style.cssText = 'display:flex;align-items:center;gap:8px;';
+
+    const langSelect = document.createElement('select');
+    langSelect.id = 'whysignage-lang-select';
+    langSelect.setAttribute('aria-label', str.languageLabel);
+    langSelect.style.cssText =
+      'padding:4px 8px;border-radius:8px;border:1px solid #334155;background:#0F172A;color:#F8FAFC;font-size:12px;';
+    for (const meta of WEB_PLAYER_LOCALES) {
+      const opt = document.createElement('option');
+      opt.value = meta.code;
+      opt.textContent = meta.nativeLabel;
+      if (meta.code === activeLocale) opt.selected = true;
+      langSelect.appendChild(opt);
+    }
+
+    const badgeEl = document.createElement('span');
+    badgeEl.style.cssText =
+      'font-size:12px;padding:4px 10px;border-radius:999px;background:#1E293B;color:#93C5FD';
+    badgeEl.textContent = `${this.capabilities.platform.toUpperCase()} · PQC v2`;
+
+    rightMeta.appendChild(langSelect);
+    rightMeta.appendChild(badgeEl);
+    header.appendChild(titleEl);
+    header.appendChild(rightMeta);
     card.appendChild(header);
 
     const serverInput = document.createElement('input');
     serverInput.type = 'url';
     serverInput.placeholder = 'https://cms.example.com';
     serverInput.value = state.serverUrl;
-    serverInput.setAttribute('aria-label', 'Server URL');
+    serverInput.setAttribute('aria-label', str.serverUrlAria);
     serverInput.style.cssText = fieldStyle();
 
     const codeInput = document.createElement('input');
     codeInput.type = 'text';
-    codeInput.placeholder = 'Pairing Code (e.g. ABCD-1234)';
+    codeInput.placeholder = str.codePlaceholder;
     codeInput.value = state.confirmationCode;
-    codeInput.setAttribute('aria-label', 'Confirmation Code');
+    codeInput.setAttribute('aria-label', str.codeAria);
     codeInput.style.cssText = fieldStyle();
 
     const pairBtn = document.createElement('button');
     pairBtn.type = 'button';
-    pairBtn.textContent = 'Pair Display (PQC Hybrid v2)';
+    pairBtn.textContent = str.pairButton;
     pairBtn.style.cssText = buttonStyle('#2563EB', '#FFFFFF');
     pairBtn.onclick = () => {
       void this.callbacks.onSubmitPairing(serverInput.value.trim(), codeInput.value.trim());
     };
 
-    card.appendChild(labelEl('WhySignage Core URL'));
+    langSelect.onchange = () => {
+      const next = normalizeWebPlayerLocale(langSelect.value);
+      saveWebPlayerLocale(next);
+      this.mount(root, {
+        ...state,
+        serverUrl: serverInput.value,
+        confirmationCode: codeInput.value,
+        locale: next,
+      });
+    };
+
+    card.appendChild(labelEl(str.serverUrlLabel));
     card.appendChild(serverInput);
-    card.appendChild(labelEl('Confirmation Code'));
+    card.appendChild(labelEl(str.codeLabel));
     card.appendChild(codeInput);
 
     const actions = document.createElement('div');
@@ -97,7 +146,7 @@ export class OnboardingOverlay {
     if (this.callbacks.onStartDemo) {
       const demoBtn = document.createElement('button');
       demoBtn.type = 'button';
-      demoBtn.textContent = 'Offline Showcase Demo';
+      demoBtn.textContent = str.demoButton;
       demoBtn.style.cssText = buttonStyle('transparent', '#94A3B8', '1px solid #334155');
       demoBtn.onclick = () => this.callbacks.onStartDemo?.();
       actions.appendChild(demoBtn);
@@ -107,7 +156,7 @@ export class OnboardingOverlay {
     if (state.needsAudioGesture && this.callbacks.onRetryAudioGesture) {
       const audioBtn = document.createElement('button');
       audioBtn.type = 'button';
-      audioBtn.textContent = 'Enable Background Audio';
+      audioBtn.textContent = str.audioGestureButton;
       audioBtn.style.cssText = buttonStyle('#0F766E', '#ECFDF5');
       audioBtn.onclick = () => {
         void this.callbacks.onRetryAudioGesture?.();
@@ -116,6 +165,8 @@ export class OnboardingOverlay {
       focusables.push(audioBtn);
     }
 
+    focusables.push(langSelect);
+
     card.appendChild(actions);
 
     const statusBox = document.createElement('div');
@@ -123,7 +174,7 @@ export class OnboardingOverlay {
       'margin-top:18px;padding:12px;border-radius:10px;background:#0F172A;font-size:13px;color:#CBD5E1;word-break:break-all;';
     statusBox.textContent = state.statusMessage;
     if (state.identity?.sas) {
-      statusBox.textContent += ` · SAS: ${state.identity.sas}`;
+      statusBox.textContent += ` · ${str.sasPrefix}: ${state.identity.sas}`;
     }
     if (state.qrUri) {
       const qrLine = document.createElement('div');
