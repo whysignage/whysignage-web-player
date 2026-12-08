@@ -161,6 +161,10 @@ export class MultizoneCompositor {
     });
   }
 
+  broadcastToIframes(type: string, payload: unknown): number {
+    return this.iframeRenderer.postMessageToAll({ type, payload });
+  }
+
   dispose(): void {
     this.opts.videoPool.disposeAll();
     this.imageRenderer.disposeAll();

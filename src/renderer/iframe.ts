@@ -17,6 +17,7 @@ export interface IframeRenderOptions {
  */
 export class IframeZoneRenderer {
   private readonly listeners = new Map<string, (ev: MessageEvent) => void>();
+  private readonly iframes = new Map<string, HTMLIFrameElement>();
 
   mount(container: HTMLElement | null, zoneId: string, opts: IframeRenderOptions): HTMLIFrameElement {
     this.release(zoneId);
@@ -41,6 +42,7 @@ export class IframeZoneRenderer {
       window.addEventListener('message', listener);
       this.listeners.set(zoneId, listener);
     }
+    this.iframes.set(zoneId, iframe);
 
     if (container) {
       container.innerHTML = '';
@@ -49,16 +51,32 @@ export class IframeZoneRenderer {
     return iframe;
   }
 
+  postMessageToAll(message: unknown): number {
+    let sent = 0;
+    for (const iframe of this.iframes.values()) {
+      try {
+        if (iframe.contentWindow && typeof iframe.contentWindow.postMessage === 'function') {
+          iframe.contentWindow.postMessage(message, '*');
+          sent++;
+        }
+      } catch {
+        // Ignore cross-origin frame errors during unload
+      }
+    }
+    return sent;
+  }
+
   release(zoneId: string): void {
     const listener = this.listeners.get(zoneId);
     if (listener && typeof window !== 'undefined') {
       window.removeEventListener('message', listener);
     }
     this.listeners.delete(zoneId);
+    this.iframes.delete(zoneId);
   }
 
   disposeAll(): void {
-    for (const id of [...this.listeners.keys()]) {
+    for (const id of [...this.listeners.keys(), ...this.iframes.keys()]) {
       this.release(id);
     }
   }
