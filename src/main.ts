@@ -16,6 +16,7 @@ import { AudioLayerController } from './renderer/audio-layer';
 import { MultizoneCompositor } from './renderer/multizone';
 import { VideoPool } from './renderer/video-pool';
 import { DiagnosticsOverlay } from './ui/diagnostics';
+import { EcoBlackoutController } from './ui/eco-blackout';
 import { OnboardingOverlay } from './ui/onboarding';
 
 const IDENTITY_STORAGE_KEY = 'whysignage_web_identity_v2';
@@ -85,6 +86,7 @@ export async function bootstrapWebPlayer(root: HTMLElement): Promise<void> {
   });
 
   const diagnostics = new DiagnosticsOverlay();
+  const ecoBlackout = new EcoBlackoutController();
 
   let identity = loadStoredIdentity();
   if (!identity) {
@@ -120,6 +122,12 @@ export async function bootstrapWebPlayer(root: HTMLElement): Promise<void> {
             audioLayer.muteForEmergency();
           } else if (type === 'emergency_cleared') {
             audioLayer.restoreAfterEmergency();
+          } else if (type === 'power_control' || type === 'dim_level') {
+            ecoBlackout.applyPowerControl({
+              action: typeof p.action === 'string' ? p.action : type === 'dim_level' ? 'dim' : 'dim',
+              brightness_pct: typeof p.brightness_pct === 'number' ? p.brightness_pct : undefined,
+              protocol: typeof p.protocol === 'string' ? p.protocol : undefined,
+            });
           }
         },
       });

@@ -30,6 +30,8 @@ export interface DeviceCapabilitiesSpec {
   audio_autoplay_requires_gesture: boolean;
   touch_interactive: boolean;
   remote_dpad: boolean;
+  ddc_ci: boolean;
+  usb_hid_scanner: boolean;
 }
 
 export interface DeviceCapabilitiesEnvelope {
@@ -52,6 +54,7 @@ export interface CapabilityEnvironmentProbe {
   offlineCachePersistent?: boolean;
   touchPoints?: number;
   autoplayRequiresGesture?: boolean;
+  hasUsbHidScanner?: boolean;
 }
 
 /**
@@ -123,6 +126,8 @@ export function detectDeviceCapabilities(
         probe?.autoplayRequiresGesture ?? !isSmartTv,
       touch_interactive: touchPoints > 0 && !isSmartTv,
       remote_dpad: isSmartTv || ua.includes('smart-tv') || ua.includes('vidaa'),
+      ddc_ci: false,
+      usb_hid_scanner: probe?.hasUsbHidScanner ?? !isSmartTv,
     },
   };
 }
