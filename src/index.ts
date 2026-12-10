@@ -5,6 +5,7 @@ export * from './core/crypto-pqc';
 export * from './core/pairing';
 export * from './core/cache';
 export * from './core/device-client';
+export * from './core/ota-updater';
 export * from './core/sync';
 export * from './core/transport';
 export { WebPlayerRuntime, dispatchTransportMessage, type WebPlayerRuntimeOptions } from './main';

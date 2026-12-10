@@ -1,6 +1,6 @@
 {
   "name": "@whysignage/web-player",
-  "version": "2.30.0",
+  "version": "2.31.0",
   "description": "WhySignage AGPLv3 Web Player & PQC v2 hybrid signature verifier (@noble/curves + @noble/post-quantum ML-DSA-65)",
   "license": "AGPL-3.0-or-later",
   "type": "module",

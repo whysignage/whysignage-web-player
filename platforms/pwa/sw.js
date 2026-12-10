@@ -1,4 +1,4 @@
-const CACHE_NAME = 'whysignage-web-player-shell-v2';
+const CACHE_NAME = 'whysignage-web-player-shell-v2.31.0';
 const CORE_SHELL_ASSETS = [
   './',
   './index.html',
@@ -7,8 +7,22 @@ const CORE_SHELL_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_SHELL_ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_SHELL_ASSETS)).then(() => {
+      // Only activate immediately on first-ever installation; when an existing
+      // signage session is already active, stage silently in WAITING state until
+      // the player explicitly authorizes WHYSIGNAGE_SKIP_WAITING during an off-duty window.
+      if (!self.registration || !self.registration.active) {
+        return self.skipWaiting();
+      }
+      return undefined;
+    })
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'WHYSIGNAGE_SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
