@@ -1,7 +1,8 @@
 import type { DeviceCapabilitiesEnvelope } from './capabilities';
 import type { SntpClock } from './sync';
 
-export const WEB_PLAYER_APP_VERSION = '2.31.0';
+export const WEB_PLAYER_APP_VERSION = '2.32.0';
+export const WEB_PLAYER_MIN_CORE_VERSION = '2.52.0';
 
 export type TelemetryWarningCode =
   | 'UNSUPPORTED_RTSP'
@@ -11,6 +12,7 @@ export type TelemetryWarningCode =
 
 export interface WebTelemetryPayload {
   app_version: string;
+  min_core_version: string;
   ntp_offset_ms: number;
   decode_errors: number;
   capability_warnings: TelemetryWarningCode[];
@@ -55,6 +57,7 @@ export class SignageTransport {
   buildHeartbeatPayload(): WebTelemetryPayload {
     return {
       app_version: WEB_PLAYER_APP_VERSION,
+      min_core_version: WEB_PLAYER_MIN_CORE_VERSION,
       ntp_offset_ms: this.opts.clock.offsetMs,
       decode_errors: this.decodeErrors,
       capability_warnings: [...this.warnings],

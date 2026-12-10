@@ -242,6 +242,30 @@ export class WebPlayerOtaController {
         allow_apply_now: true,
       };
 
+    const minCoreVersion = (manifest.min_core_version || '').trim();
+    if (minCoreVersion) {
+      const portalVersion = (envelope.server_core_version || '').trim();
+      if (!portalVersion || compareSemver(portalVersion, minCoreVersion) < 0) {
+        try {
+          await client.reportOtaStatus({
+            release_id: releaseId,
+            rollout_id: policy.rollout_id,
+            state: 'deferred',
+            reported_version: this.currentVersion,
+            error_message: `core_version_too_old:requires_${minCoreVersion}`,
+          });
+        } catch {
+          // Non-fatal if older portal does not accept deferred report
+        }
+        return {
+          action: 'none',
+          releaseId,
+          targetVersion,
+          reason: 'core_version_too_old',
+        };
+      }
+    }
+
     if (!policy.allow_download && !opts.forceApply) {
       return {
         action: 'none',
