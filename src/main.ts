@@ -8,6 +8,7 @@ import {
   type FetchLike,
   type ServerManifest,
 } from './core/device-client';
+import { WebPlayerOtaController } from './core/ota-updater';
 import {
   buildPairRequestPayload,
   buildWebPairingQrUri,
@@ -95,6 +96,7 @@ export function dispatchTransportMessage(opts: {
   compositor?: MultizoneCompositor;
   onPlaylistSwitch?: (payload: Record<string, unknown>) => void;
   onManifestRefresh?: () => void;
+  onOtaCheck?: (forceApply: boolean) => void;
 }): boolean {
   const p = (
     opts.msgPayload && typeof opts.msgPayload === 'object'
@@ -142,6 +144,21 @@ export function dispatchTransportMessage(opts: {
     opts.onManifestRefresh?.();
     return true;
   }
+  if (opts.type === 'command') {
+    const action = typeof p.action === 'string' ? p.action.trim().toLowerCase() : '';
+    if (action === 'check_ota') {
+      opts.onOtaCheck?.(Boolean(p.force_immediate || p.force));
+      return true;
+    }
+    if (action === 'apply_web_update') {
+      opts.onOtaCheck?.(p.force !== false);
+      return true;
+    }
+  }
+  if (opts.type === 'ota_rollout_updated') {
+    opts.onOtaCheck?.(false);
+    return true;
+  }
   return false;
 }
 
@@ -158,6 +175,8 @@ export interface WebPlayerRuntimeOptions {
   compositor?: MultizoneCompositor;
   fetchImpl?: FetchLike;
   sequenceStore?: SequenceStore;
+  otaController?: WebPlayerOtaController;
+  otaCheckIntervalMs?: number;
   refreshIntervalMs?: number;
   pollIntervalMs?: number;
   onStatus?: (message: string, identity: WebDeviceIdentity) => void;
@@ -172,6 +191,7 @@ export class WebPlayerRuntime {
   private readonly opts: WebPlayerRuntimeOptions;
   private readonly fetchImpl: FetchLike;
   private readonly sequenceStore: SequenceStore;
+  readonly otaController: WebPlayerOtaController;
   private deviceClient: WebDeviceClient | null = null;
   private transport: SignageTransport | null = null;
   private lastManifest: ServerManifest | null = null;
@@ -182,12 +202,19 @@ export class WebPlayerRuntime {
   private syncQueued = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private otaTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(opts: WebPlayerRuntimeOptions) {
     this.opts = opts;
     this.identity = opts.identity;
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
     this.sequenceStore = opts.sequenceStore ?? new MemorySequenceStore();
+    this.otaController =
+      opts.otaController ??
+      new WebPlayerOtaController({
+        platform: opts.capabilities.platform,
+        isInEcoStandby: () => opts.ecoBlackout.getState().mode === 'blackout',
+      });
     this.activeLocale = detectWebPlayerLocale();
     this.wayfinderRenderer = opts.wayfinderRenderer ?? new WayfinderZoneRenderer();
     this.compositor =
@@ -366,6 +393,9 @@ export class WebPlayerRuntime {
             onManifestRefresh: () => {
               void this.syncAndRenderManifest();
             },
+            onOtaCheck: (forceApply) => {
+              void this.checkForOtaUpdates(forceApply);
+            },
             onPlaylistSwitch: (p) => {
               const zid = typeof p.zone_id === 'string' ? p.zone_id : '';
               const pid = typeof p.playlist_id === 'string' ? p.playlist_id : '';
@@ -383,12 +413,26 @@ export class WebPlayerRuntime {
     }
 
     await this.syncAndRenderManifest();
+    void this.checkForOtaUpdates(false);
 
     if (!this.refreshTimer) {
       this.refreshTimer = setInterval(() => {
         void this.syncAndRenderManifest();
       }, this.opts.refreshIntervalMs ?? 60_000);
     }
+    if (!this.otaTimer) {
+      this.otaTimer = setInterval(() => {
+        void this.checkForOtaUpdates(false);
+      }, this.opts.otaCheckIntervalMs ?? 30 * 60_000);
+    }
+  }
+
+  async checkForOtaUpdates(forceApply = false): Promise<void> {
+    if (!this.identity.serverUrl || this.identity.pairingState !== 'approved') {
+      return;
+    }
+    const client = this.ensureDeviceClient(this.identity.serverUrl);
+    await this.otaController.checkForUpdates(client, { forceApply });
   }
 
   async syncAndRenderManifest(): Promise<ServerManifest | null> {
@@ -578,6 +622,10 @@ export class WebPlayerRuntime {
     if (this.refreshTimer) {
       clearInterval(this.refreshTimer);
       this.refreshTimer = null;
+    }
+    if (this.otaTimer) {
+      clearInterval(this.otaTimer);
+      this.otaTimer = null;
     }
     this.transport?.close();
     this.transport = null;

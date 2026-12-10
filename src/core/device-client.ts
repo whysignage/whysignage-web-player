@@ -1,6 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import {
   DOMAIN_MANIFEST_V2,
+  DOMAIN_OTA_V2,
   PROFILE_HYBRID_V2,
   PqcVerifyException,
   WebStorageSequenceStore,
@@ -133,6 +134,50 @@ export interface SignedManifestEnvelope {
   server_public_key_b64: string;
   envelope_v2?: SignedEnvelopeV2;
   key_rotation_cert?: SignedEnvelopeV2;
+}
+
+export interface OtaApplyPolicy {
+  mode: string;
+  allow_download: boolean;
+  allow_apply_now: boolean;
+  reason?: string;
+  schedule_source?: string;
+  next_window_utc?: string;
+  rollout_id?: string;
+  wave_index?: number;
+}
+
+export interface OtaReleaseManifest {
+  release_id: string;
+  channel: string;
+  version: string;
+  os_type: string;
+  arch: string;
+  binary_sha256: string;
+  size_bytes: number;
+  download_path: string;
+  release_notes?: string;
+  issued_at_utc?: string;
+  apply_policy?: OtaApplyPolicy;
+}
+
+export interface SignedOtaEnvelope {
+  manifest_bytes_b64: string;
+  signature_b64: string;
+  server_public_key_b64: string;
+  envelope_v2?: SignedEnvelopeV2;
+  key_rotation_cert?: SignedEnvelopeV2;
+  apply_policy?: OtaApplyPolicy;
+}
+
+export type OtaReportState = 'staged' | 'applying' | 'applied' | 'rolled_back' | 'failed';
+
+export interface OtaStatusReportPayload {
+  release_id: string;
+  rollout_id?: string;
+  state: OtaReportState;
+  reported_version?: string;
+  error_message?: string;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -282,6 +327,70 @@ export async function verifySignedManifestEnvelope(
     throw new PqcVerifyException('bad_sig', 'Manifest Ed25519 signature invalid');
   }
   return JSON.parse(textDecoder.decode(rawBytes)) as ServerManifest;
+}
+
+export async function verifySignedOtaEnvelope(
+  envelope: SignedOtaEnvelope,
+  identity: WebDeviceIdentity,
+  opts: {
+    nowUtcMs?: number;
+  } = {},
+): Promise<OtaReleaseManifest> {
+  if (!envelope || typeof envelope !== 'object') {
+    throw new PqcVerifyException('invalid_envelope', 'OTA envelope missing');
+  }
+  if (identity.pinnedServerMldsa65B64u && !envelope.envelope_v2) {
+    throw new PqcVerifyException(
+      'downgrade_rejected',
+      'Server pinned to PQC Hybrid v2 cannot downgrade to v1 OTA manifest',
+    );
+  }
+
+  if (envelope.envelope_v2) {
+    if (!identity.pinnedServerEd25519B64u || !identity.pinnedServerMldsa65B64u) {
+      throw new PqcVerifyException(
+        'missing_pinned_keys',
+        'Device identity missing pinned PQC server keys',
+      );
+    }
+    let activeBundle: PublicBundleV2 = {
+      key_id: identity.pinnedServerKeyId ?? envelope.envelope_v2.key_id,
+      ed25519_pub_b64u: identity.pinnedServerEd25519B64u,
+      mldsa65_pub_b64u: identity.pinnedServerMldsa65B64u,
+    };
+    if (
+      envelope.key_rotation_cert &&
+      activeBundle.key_id &&
+      envelope.envelope_v2.key_id !== activeBundle.key_id
+    ) {
+      activeBundle = await verifyKeyRotationCert(
+        envelope.key_rotation_cert,
+        activeBundle,
+        opts.nowUtcMs,
+      );
+    }
+    const raw = await verifyEnvelopeV2(envelope.envelope_v2, activeBundle, {
+      expectedDomainCtx: DOMAIN_OTA_V2,
+      minCryptoProfile: PROFILE_HYBRID_V2,
+      nowUtcMs: opts.nowUtcMs,
+      skipReplayCheck: true,
+    });
+    return JSON.parse(textDecoder.decode(raw)) as OtaReleaseManifest;
+  }
+
+  if (!identity.pinnedServerEd25519B64u) {
+    throw new PqcVerifyException(
+      'missing_pinned_keys',
+      'Device identity missing pinned Ed25519 server key',
+    );
+  }
+  const rawBytes = base64ToBytes(envelope.manifest_bytes_b64);
+  const sigBytes = base64ToBytes(envelope.signature_b64);
+  const edPub = decodeBase64UrlStrict(identity.pinnedServerEd25519B64u);
+  if (!ed25519.verify(sigBytes, rawBytes, edPub)) {
+    throw new PqcVerifyException('bad_sig', 'OTA Ed25519 signature invalid');
+  }
+  return JSON.parse(textDecoder.decode(rawBytes)) as OtaReleaseManifest;
 }
 
 export type FetchLike = (
@@ -441,6 +550,47 @@ export class WebDeviceClient {
   buildAuthenticatedWsUrl(): string {
     const wsBase = this.baseUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
     return buildSignedDeviceUrl(wsBase, '/api/v1/ws/device', this.identity);
+  }
+
+  async fetchLatestOta(opts: {
+    osType: string;
+    arch?: string;
+    currentVersion?: string;
+    supportsStaging?: boolean;
+  }): Promise<SignedOtaEnvelope | null> {
+    const path = '/api/v1/device/ota/latest';
+    const params = new URLSearchParams();
+    if (opts.osType) params.set('os', opts.osType);
+    if (opts.arch) params.set('arch', opts.arch);
+    if (opts.supportsStaging !== false) params.set('supports_staging', '1');
+    if (opts.currentVersion) params.set('current_version', opts.currentVersion);
+    const qs = params.toString();
+    const url = `${this.baseUrl}${path}${qs ? `?${qs}` : ''}`;
+    const resp = await this.fetchImpl(url, {
+      method: 'GET',
+      headers: buildDeviceAuthHeaders(this.identity, 'GET', path),
+    });
+    if (resp.status === 204 || resp.status === 404) {
+      return null;
+    }
+    if (!resp.ok) {
+      throw new Error(`Device OTA fetch HTTP ${resp.status}`);
+    }
+    return (await resp.json()) as SignedOtaEnvelope;
+  }
+
+  async reportOtaStatus(payload: OtaStatusReportPayload): Promise<boolean> {
+    const path = '/api/v1/device/ota/report';
+    const bodyBytes = textEncoder.encode(JSON.stringify(payload));
+    const resp = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildDeviceAuthHeaders(this.identity, 'POST', path, bodyBytes),
+      },
+      body: bodyBytes,
+    });
+    return resp.ok;
   }
 }
 
