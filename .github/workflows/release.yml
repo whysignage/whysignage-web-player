@@ -28,6 +28,8 @@ jobs:
           cp dist/whysignage-tizen.wgt dist-release/whysignage-tizen.wgt
           tar -czf "dist-release/whysignage-web-${{ github.ref_name }}.tar.gz" -C dist/web .
           tar -czf "dist-release/whysignage-webos-${{ github.ref_name }}.tar.gz" -C dist/webos .
+          VER="${GITHUB_REF_NAME#v}"
+          printf '{"component":"whysignage-web-player","version":"%s","min_core_version":"2.52.0","urgent":false}\n' "$VER" > dist-release/release-metadata.json
           (cd dist-release && sha256sum * > SHA256SUMS.txt)
       - uses: softprops/action-gh-release@v2
         with:

@@ -229,4 +229,82 @@ describe('v2.31 smart web player OTA staging & maintenance windows', () => {
     expect(compareSemver('2.31.1', '2.31.0')).toBe(1);
     expect(encodeBase64UrlNoPad(new Uint8Array([1, 2, 3])).length).toBeGreaterThan(0);
   });
+
+  it('refuses to stage or apply OTA when manifest min_core_version is newer than portal server_core_version', async () => {
+    const serverSeedEd = new Uint8Array(32).fill(11);
+    const serverSeedMl = new Uint8Array(32).fill(13);
+    const identity = await createPairedIdentity(serverSeedEd, serverSeedMl);
+    const reports: Array<Record<string, unknown>> = [];
+    let serverCoreVer = '2.53.0';
+
+    const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+      if (input.includes('/api/v1/device/ota/latest')) {
+        const env = await makeSignedOtaEnvelope(serverSeedEd, serverSeedMl, {
+          release_id: 'ota-web-240',
+          channel: 'stable',
+          version: '2.40.0',
+          os_type: 'web',
+          arch: 'noarch',
+          binary_sha256: 'b'.repeat(64),
+          size_bytes: 1024,
+          download_path: '/api/v1/device/blobs/' + 'b'.repeat(64),
+          min_core_version: '2.60.0',
+          apply_policy: {
+            mode: 'immediate',
+            allow_download: true,
+            allow_apply_now: true,
+          },
+        });
+        return new Response(JSON.stringify(env), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-WhySignage-Core-Version': serverCoreVer,
+          },
+        });
+      }
+      if (input.includes('/api/v1/device/ota/report')) {
+        const body = init?.body ? new TextDecoder().decode(init.body as Uint8Array) : '{}';
+        reports.push(JSON.parse(body) as Record<string, unknown>);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const onReload = vi.fn();
+    const swUpdate = vi.fn(async () => undefined);
+    const client = new WebDeviceClient({
+      baseUrl: 'https://signage.local',
+      identity,
+      fetchImpl: fetchMock,
+    });
+    const controller = new WebPlayerOtaController({
+      platform: 'web',
+      currentVersion: '2.32.0',
+      storage: new MemoryStorage(),
+      getServiceWorkerRegistration: async () => ({
+        waiting: { postMessage: vi.fn() },
+        update: swUpdate,
+      }),
+      onReload,
+    });
+
+    // Portal is 2.53.0 < required 2.60.0 -> refuse update
+    const blocked = await controller.checkForUpdates(client, { forceApply: true });
+    expect(blocked.action).toBe('none');
+    expect(blocked.reason).toBe('core_version_too_old');
+    expect(swUpdate).not.toHaveBeenCalled();
+    expect(onReload).not.toHaveBeenCalled();
+    expect(reports[0]).toMatchObject({
+      release_id: 'ota-web-240',
+      state: 'deferred',
+      error_message: 'core_version_too_old:requires_2.60.0',
+    });
+
+    // Portal upgrades to 2.60.0 -> update proceeds
+    serverCoreVer = '2.60.0';
+    const allowed = await controller.checkForUpdates(client, { forceApply: true });
+    expect(allowed.action).toBe('applied');
+    expect(onReload).toHaveBeenCalledTimes(1);
+  });
 });

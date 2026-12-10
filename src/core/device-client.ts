@@ -14,6 +14,7 @@ import {
 } from './crypto-pqc';
 import { sha256HexLower, type OfflineMediaCache } from './cache';
 import { applyApprovedPairStatus, type WebDeviceIdentity } from './pairing';
+import { WEB_PLAYER_MIN_CORE_VERSION } from './transport';
 import type { ZoneLayoutSpec, ZonePlaylistItem } from '../renderer/multizone';
 import type { WayfinderBuilding } from '../renderer/wayfinder';
 
@@ -156,6 +157,8 @@ export interface OtaReleaseManifest {
   binary_sha256: string;
   size_bytes: number;
   download_path: string;
+  min_core_version?: string;
+  urgent?: boolean;
   release_notes?: string;
   issued_at_utc?: string;
   apply_policy?: OtaApplyPolicy;
@@ -165,12 +168,13 @@ export interface SignedOtaEnvelope {
   manifest_bytes_b64: string;
   signature_b64: string;
   server_public_key_b64: string;
+  server_core_version?: string;
   envelope_v2?: SignedEnvelopeV2;
   key_rotation_cert?: SignedEnvelopeV2;
   apply_policy?: OtaApplyPolicy;
 }
 
-export type OtaReportState = 'staged' | 'applying' | 'applied' | 'rolled_back' | 'failed';
+export type OtaReportState = 'staged' | 'applying' | 'applied' | 'rolled_back' | 'failed' | 'deferred';
 
 export interface OtaStatusReportPayload {
   release_id: string;
@@ -568,7 +572,10 @@ export class WebDeviceClient {
     const url = `${this.baseUrl}${path}${qs ? `?${qs}` : ''}`;
     const resp = await this.fetchImpl(url, {
       method: 'GET',
-      headers: buildDeviceAuthHeaders(this.identity, 'GET', path),
+      headers: {
+        ...buildDeviceAuthHeaders(this.identity, 'GET', path),
+        'X-Device-Min-Core-Version': WEB_PLAYER_MIN_CORE_VERSION,
+      },
     });
     if (resp.status === 204 || resp.status === 404) {
       return null;
@@ -576,7 +583,12 @@ export class WebDeviceClient {
     if (!resp.ok) {
       throw new Error(`Device OTA fetch HTTP ${resp.status}`);
     }
-    return (await resp.json()) as SignedOtaEnvelope;
+    const env = (await resp.json()) as SignedOtaEnvelope;
+    const hdrCoreVer = resp.headers?.get('X-WhySignage-Core-Version')?.trim();
+    if (!env.server_core_version && hdrCoreVer) {
+      env.server_core_version = hdrCoreVer;
+    }
+    return env;
   }
 
   async reportOtaStatus(payload: OtaStatusReportPayload): Promise<boolean> {
