@@ -82,7 +82,7 @@ async function createPairedIdentity(serverSeedEd: Uint8Array, serverSeedMl: Uint
 }
 
 describe('v2.31 smart web player OTA staging & maintenance windows', () => {
-  it('stages silently without reloading when allow_apply_now is false, then applies on maintenance window and reports applied after reboot', async () => {
+  it('stages valid release metadata without activating an unattested browser worker', async () => {
     const serverSeedEd = new Uint8Array(32).fill(7);
     const serverSeedMl = new Uint8Array(32).fill(9);
     const identity = await createPairedIdentity(serverSeedEd, serverSeedMl);
@@ -165,32 +165,17 @@ describe('v2.31 smart web player OTA staging & maintenance windows', () => {
       schedule_source: 'eco_power_standby',
     };
     const r2 = await controller.checkForUpdates(client);
-    expect(r2.action).toBe('applied');
-    expect(postMessage).toHaveBeenCalledWith({ type: 'WHYSIGNAGE_SKIP_WAITING' });
-    expect(onReload).toHaveBeenCalledTimes(1);
-    expect(storage.getItem(WEB_PENDING_OTA_ACK_KEY)).toContain('ota-web-232');
-    expect(reports.some((r) => r.state === 'applying')).toBe(true);
-
-    // 3. After reload onto v2.32.0: controller automatically sends 'applied' telemetry and clears pending ack
-    const rebootedController = new WebPlayerOtaController({
-      platform: 'web',
-      currentVersion: '2.32.0',
-      storage,
-      getServiceWorkerRegistration: async () => null,
-      onReload,
+    expect(r2).toMatchObject({
+      action: 'staged',
+      reason: 'browser_artifact_unattested_manual_update_required',
     });
-    const r3 = await rebootedController.checkForUpdates(client);
-    expect(r3.action).toBe('acked');
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(onReload).not.toHaveBeenCalled();
     expect(storage.getItem(WEB_PENDING_OTA_ACK_KEY)).toBeNull();
-    expect(reports[reports.length - 1]).toMatchObject({
-      release_id: 'ota-web-232',
-      rollout_id: 'roll-1',
-      state: 'applied',
-      reported_version: '2.32.0',
-    });
+    expect(reports.some((r) => r.state === 'applying' || r.state === 'applied')).toBe(false);
   });
 
-  it('dispatches check_ota and apply_web_update WebSocket commands and enforces controlled SW skipWaiting', () => {
+  it('dispatches signed-metadata checks without a remote worker activation hook', () => {
     const caps = detectDeviceCapabilities();
     const audioLayer = new AudioLayerController(caps);
     const ecoBlackout = new EcoBlackoutController(undefined);
@@ -222,7 +207,7 @@ describe('v2.31 smart web player OTA staging & maintenance windows', () => {
       path.resolve(__dirname, '../platforms/pwa/sw.js'),
       'utf8',
     );
-    expect(swSrc).toContain('WHYSIGNAGE_SKIP_WAITING');
+    expect(swSrc).not.toContain('WHYSIGNAGE_SKIP_WAITING');
     expect(swSrc).toContain('!self.registration.active');
     expect(compareSemver('2.31.0', '2.32.0')).toBe(-1);
     expect(compareSemver('v2.31.0', '2.31.0')).toBe(0);
@@ -304,7 +289,7 @@ describe('v2.31 smart web player OTA staging & maintenance windows', () => {
     // Portal upgrades to 2.60.0 -> update proceeds
     serverCoreVer = '2.60.0';
     const allowed = await controller.checkForUpdates(client, { forceApply: true });
-    expect(allowed.action).toBe('applied');
-    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(allowed).toMatchObject({ action: 'staged', reason: 'browser_artifact_unattested_manual_update_required' });
+    expect(onReload).not.toHaveBeenCalled();
   });
 });

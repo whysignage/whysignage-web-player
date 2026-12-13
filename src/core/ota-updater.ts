@@ -91,16 +91,6 @@ function defaultSwRegistration(): Promise<ServiceWorkerRegistrationLike | null> 
   return Promise.resolve(null);
 }
 
-function defaultReload(): void {
-  try {
-    if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
-      window.location.reload();
-    }
-  } catch {
-    // Ignore in tests
-  }
-}
-
 export function resolveWebOtaOsType(platform: string): 'tizen' | 'webos' | 'web' {
   const norm = platform.trim().toLowerCase();
   if (norm === 'tizen') return 'tizen';
@@ -114,7 +104,6 @@ export class WebPlayerOtaController {
   private readonly storage: WebOtaStorageLike | null;
   private readonly getSwReg: () => Promise<ServiceWorkerRegistrationLike | null>;
   private readonly isInEcoStandby: () => boolean;
-  private readonly onReload: () => void;
   private stagedReleaseId: string | null = null;
   private stagedManifest: OtaReleaseManifest | null = null;
 
@@ -124,7 +113,6 @@ export class WebPlayerOtaController {
     this.storage = opts.storage !== undefined ? opts.storage : defaultStorage();
     this.getSwReg = opts.getServiceWorkerRegistration ?? defaultSwRegistration;
     this.isInEcoStandby = opts.isInEcoStandby ?? (() => false);
-    this.onReload = opts.onReload ?? defaultReload;
   }
 
   get lastStagedReleaseId(): string | null {
@@ -138,14 +126,6 @@ export class WebPlayerOtaController {
       return JSON.parse(raw) as PendingWebOtaAck;
     } catch {
       return null;
-    }
-  }
-
-  private writePendingAck(ack: PendingWebOtaAck): void {
-    try {
-      this.storage?.setItem(WEB_PENDING_OTA_ACK_KEY, JSON.stringify(ack));
-    } catch {
-      // Ignore quota failures
     }
   }
 
@@ -167,9 +147,10 @@ export class WebPlayerOtaController {
         state: 'applied',
         reported_version: this.currentVersion,
       };
-      await client.reportOtaStatus(report);
-      this.clearPendingAck();
-      return true;
+      if (await client.reportOtaStatus(report)) {
+        this.clearPendingAck();
+        return true;
+      }
     }
     return false;
   }
@@ -235,12 +216,11 @@ export class WebPlayerOtaController {
       return { action: 'none', releaseId, targetVersion, reason: 'up_to_date' };
     }
 
-    const policy: OtaApplyPolicy = manifest.apply_policy ??
-      envelope.apply_policy ?? {
-        mode: 'immediate',
-        allow_download: true,
-        allow_apply_now: true,
-      };
+    const policy: OtaApplyPolicy = manifest.apply_policy ?? {
+      mode: 'manual',
+      allow_download: false,
+      allow_apply_now: false,
+    };
 
     const minCoreVersion = (manifest.min_core_version || '').trim();
     if (minCoreVersion) {
@@ -266,7 +246,7 @@ export class WebPlayerOtaController {
       }
     }
 
-    if (!policy.allow_download && !opts.forceApply) {
+    if (!policy.allow_download) {
       return {
         action: 'none',
         releaseId,
@@ -302,27 +282,14 @@ export class WebPlayerOtaController {
       };
     }
 
-    await client.reportOtaStatus({
-      release_id: releaseId,
-      rollout_id: policy.rollout_id,
-      state: 'applying',
-      reported_version: this.currentVersion,
-    });
-    this.writePendingAck({
-      release_id: releaseId,
-      rollout_id: policy.rollout_id,
-      target_version: targetVersion,
-    });
-
-    if (reg?.waiting) {
-      reg.waiting.postMessage({ type: 'WHYSIGNAGE_SKIP_WAITING' });
-    }
-    this.onReload();
+    // A signed approval for a packaged release is not proof of which
+    // service-worker code this browser actually installed. The browser does not
+    // expose those bytes; never activate or report applied on this basis.
     return {
-      action: 'applied',
+      action: 'staged',
       releaseId,
       targetVersion,
-      reason: opts.forceApply ? 'forced_by_admin' : policy.schedule_source || policy.mode,
+      reason: 'browser_artifact_unattested_manual_update_required',
     };
   }
 

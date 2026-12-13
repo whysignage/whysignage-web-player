@@ -400,7 +400,9 @@ export class WayfinderZoneRenderer {
         frame.style.width = '100%';
         frame.style.height = '100%';
         frame.style.border = '0';
-        frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+        // Wayfinder's fixed live route is a display fallback, not an SDK bridge.
+        // Do not share the player's cookies or storage on same-origin installs.
+        frame.setAttribute('sandbox', 'allow-scripts');
         if (container) {
           container.innerHTML = '';
           container.appendChild(frame);
