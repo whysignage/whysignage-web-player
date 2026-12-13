@@ -52,10 +52,12 @@ describe('v2.43 Web Player Audit Fixes (#9 device_id power filter & #12 scanner 
       createElement: () => fakeIframe,
     };
     const origDoc = (globalThis as { document?: unknown }).document;
+    const origWin = (globalThis as { window?: unknown }).window;
     (globalThis as { document?: unknown }).document = fakeDoc;
+    (globalThis as { window?: unknown }).window = { location: { origin: 'https://player.local' } };
     try {
       const renderer = new IframeZoneRenderer();
-      renderer.mount(null, 'zone-scan', { src: 'https://plugin.local/scan/index.html' });
+      renderer.mount(null, 'zone-scan', { src: 'https://plugin.local/scan/index.html', allowedOrigin: 'https://plugin.local' });
       const delivered = renderer.postMessageToAll({
         type: 'whysignage:barcode_scanned',
         payload: { barcode: '8001120001234', found: true },
@@ -66,11 +68,12 @@ describe('v2.43 Web Player Audit Fixes (#9 device_id power filter & #12 scanner 
           type: 'whysignage:barcode_scanned',
           payload: { barcode: '8001120001234', found: true },
         },
-        '*',
+        'https://plugin.local',
       );
       renderer.disposeAll();
     } finally {
       (globalThis as { document?: unknown }).document = origDoc;
+      (globalThis as { window?: unknown }).window = origWin;
     }
   });
 });

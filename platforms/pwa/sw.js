@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'whysignage-web-player-shell-';
-const CACHE_NAME = CACHE_PREFIX + 'v2.32.0-r1';
+const CACHE_NAME = CACHE_PREFIX + 'v2.32.1-r1';
 const SHELL_URL = new URL('./index.html', self.location.href);
 const SHELL_ROOT = new URL('./', SHELL_URL);
 const CORE_SHELL_ASSETS = [

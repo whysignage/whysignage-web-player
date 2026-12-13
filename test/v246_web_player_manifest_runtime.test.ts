@@ -49,6 +49,7 @@ function makeFakeDOM() {
   const makeEl = (tag: string): Record<string, unknown> => {
     const el: Record<string, unknown> = {
       tagName: tag.toLowerCase(),
+      contentWindow: tag === 'iframe' ? { postMessage: vi.fn() } : undefined,
       children: [] as Record<string, unknown>[],
       parentNode: null as Record<string, unknown> | null,
       dataset: {} as Record<string, string>,
@@ -306,6 +307,12 @@ describe('v2.46 Web Player Device Auth, Manifest Verification & Multizone Playba
     const fake = makeFakeDOM();
     const origDoc = (globalThis as { document?: unknown }).document;
     (globalThis as { document?: unknown }).document = fake.doc;
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    });
 
     try {
       const srvKp = await createServerKeypair();
@@ -475,7 +482,27 @@ describe('v2.46 Web Player Device Auth, Manifest Verification & Multizone Playba
       expect(runtime.currentManifest?.manifest_id).toBe('man-2');
 
       runtime.dispose();
+      const cold = new WebPlayerRuntime({
+        root,
+        identity: runtime.identity,
+        capabilities: caps,
+        cache,
+        clock,
+        videoPool,
+        audioLayer,
+        ecoBlackout: new EcoBlackoutController(),
+        fetchImpl: async () => { throw new Error('offline'); },
+        otaController: { checkForUpdates: async () => null } as never,
+      });
+      try {
+        await cold.startApprovedSession();
+        expect(cold.currentManifest?.manifest_id).toBe('man-2');
+        expect(await cache.has(assetSha)).toBe(true);
+      } finally {
+        cold.dispose();
+      }
     } finally {
+      vi.unstubAllGlobals();
       (globalThis as { document?: unknown }).document = origDoc;
     }
   });
@@ -608,6 +635,44 @@ describe('v2.46 Web Player Device Auth, Manifest Verification & Multizone Playba
     expect(byId['z-clock'].items[1].allowPermissions).toBeUndefined();
   });
 
+  it('requires a secure random provider for new pairing', async () => {
+    vi.stubGlobal('crypto', undefined);
+    try {
+      await expect(generateWebDeviceIdentity()).rejects.toThrow('Secure random number generation is required');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves a placeholder while verified managed media is unavailable, then shows the cached copy', async () => {
+    const fake = makeFakeDOM();
+    vi.stubGlobal('document', fake.doc);
+    const caps = detectDeviceCapabilities({ userAgent: 'Mozilla/5.0 Chrome/126' });
+    const cache = new OfflineMediaCache({ backend: new MemoryCacheBackend() });
+    const compositor = new MultizoneCompositor({
+      capabilities: caps, cache, clock: new SntpClock(5), videoPool: new VideoPool({ maxConcurrentVideos: 1 }),
+    });
+    try {
+      const fixture = new Uint8Array([1, 2, 3]);
+      const digest = sha256HexLower(fixture);
+      const root = fake.makeEl('div') as unknown as HTMLElement;
+      const zone = {
+        zoneId: 'image', x: 0, y: 0, w: 1, h: 1, zIndex: 1,
+        items: [{ type: 'image' as const, assetId: 'fixture', url: 'https://cms.example.com/image.png',
+          sha256: digest, mimeType: 'image/png', durationMs: 2000 }],
+      };
+      await compositor.renderZones(root, [zone]);
+      expect(root.children[0].textContent).toBe('Verified media unavailable');
+      expect(root.children[0].children).toHaveLength(0);
+      await cache.putVerifiedBlob(digest, fixture);
+      await compositor.renderZones(root, [zone]);
+      expect(root.children[0].children[0]).toHaveProperty('src', expect.stringMatching(/^blob:/));
+    } finally {
+      compositor.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('IframeZoneRenderer sets sandbox/allow attributes and filters untrusted postMessage origins and types', () => {
     const fake = makeFakeDOM();
     const origDoc = (globalThis as { document?: unknown }).document;
@@ -615,6 +680,7 @@ describe('v2.46 Web Player Device Auth, Manifest Verification & Multizone Playba
     let messageHandler: ((ev: MessageEvent) => void) | null = null;
     (globalThis as { document?: unknown }).document = fake.doc;
     (globalThis as { window?: unknown }).window = {
+      location: { origin: 'https://player.example.com' },
       addEventListener: (_type: string, fn: (ev: MessageEvent) => void) => {
         messageHandler = fn;
       },
@@ -637,15 +703,22 @@ describe('v2.46 Web Player Device Auth, Manifest Verification & Multizone Playba
       expect(messageHandler).not.toBeNull();
 
       // Untrusted origin -> ignored
-      messageHandler!({ origin: 'https://evil.example.com', data: { type: 'whysignage:ready', payload: {} } } as MessageEvent);
+      messageHandler!({ origin: 'https://other.example.com', source: iframe.contentWindow, data: { type: 'whysignage:ready', payload: {} } } as MessageEvent);
       // Disallowed message type -> ignored
-      messageHandler!({ origin: 'https://cms.example.com', data: { type: 'arbitrary:exec', payload: {} } } as MessageEvent);
+      messageHandler!({ origin: 'https://cms.example.com', source: iframe.contentWindow, data: { type: 'arbitrary:exec', payload: {} } } as MessageEvent);
       // Trusted origin + allowlisted SDK message -> accepted
-      messageHandler!({ origin: 'https://cms.example.com', data: { type: 'whysignage:deeplink', payload: { url: 'whysignage://locale/set?lang=it' } } } as MessageEvent);
+      messageHandler!({ origin: 'https://cms.example.com', source: iframe.contentWindow, data: { type: 'whysignage:deeplink', payload: { url: 'whysignage://locale/set?lang=it' } } } as MessageEvent);
 
       expect(received).toEqual([
         { type: 'whysignage:deeplink', payload: { url: 'whysignage://locale/set?lang=it' } },
       ]);
+      const isolated = renderer.mount(null, 'z-local', {
+        src: 'https://player.example.com/widget.html',
+        allowedOrigin: 'https://player.example.com',
+        allowPermissions: 'microphone',
+      });
+      expect(isolated.getAttribute('sandbox')).toBe('allow-scripts');
+      expect(isolated.getAttribute('allow')).toBeUndefined();
       renderer.disposeAll();
     } finally {
       (globalThis as { document?: unknown }).document = origDoc;

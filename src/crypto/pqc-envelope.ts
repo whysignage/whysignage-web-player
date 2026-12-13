@@ -154,7 +154,9 @@ export class WebStorageSequenceStore implements SequenceStore {
     const scope = `${keyId}:${domainCtx}`;
     if (seq <= (m[scope] ?? 0)) return;
     m[scope] = seq;
-    this.storage.setItem(this.storageKey, JSON.stringify(m));
+    try {
+      this.storage.setItem(this.storageKey, JSON.stringify(m));
+    } catch { /* A full or disabled store must not authorize offline replay. */ }
   }
 }
 

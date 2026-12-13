@@ -54,3 +54,19 @@ npm run build:webos
 ## Licensing
 
 Licensed under **AGPL-3.0-or-later** ([LICENSE](./LICENSE)). Commercial / OEM licensing without AGPL source-disclosure obligations is available under [COMMERCIAL-LICENSE.md](./COMMERCIAL-LICENSE.md).
+
+### Offline playback and widget isolation
+
+After upgrading from older builds, connect the player to Core once to download
+a signed playlist; unsigned legacy cache entries are not reused. Offline
+playback rechecks the signature, pairing and last accepted sequence before
+rendering. Hybrid manifests retain Core's signed expiry; legacy Ed25519
+manifests expire after 24 hours offline. A file with an advertised digest is
+shown only from verified bytes, with a placeholder if unavailable. Live streams
+without a digest are handled separately.
+
+Serve the player on a dedicated origin distinct from the Core HTTPS origin to
+enable the Core plugin SDK bridge and permitted camera/microphone access.
+Ordinary embeds and same-origin plugin frames are sandboxed without access to
+the bridge or the player's storage. New pairing requires
+`crypto.getRandomValues`; there is no weaker fallback.
