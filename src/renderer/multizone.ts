@@ -1,5 +1,5 @@
 import type { DeviceCapabilitiesEnvelope } from '../core/capabilities';
-import type { OfflineMediaCache } from '../core/cache';
+import { TamperDetectedError, type OfflineMediaCache } from '../core/cache';
 import { SntpClock, computeDeterministicPosition } from '../core/sync';
 import type { TelemetryWarningCode } from '../core/transport';
 import { ImageZoneRenderer } from './image';
@@ -22,6 +22,7 @@ export interface ZonePlaylistItem {
   type: ZoneMediaType;
   url: string;
   sha256?: string;
+  mimeType?: string;
   durationMs: number;
   infinite?: boolean;
   fallbackPosterUrl?: string;
@@ -71,6 +72,7 @@ export class MultizoneCompositor {
   private readonly iframeRenderer: IframeZoneRenderer;
   private readonly wayfinderRenderer: WayfinderZoneRenderer;
   private readonly zoneContainers = new Map<string, HTMLElement>();
+  private renderEpoch = 0;
   private readonly zoneTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly opts: MultizoneOptions) {
@@ -97,10 +99,12 @@ export class MultizoneCompositor {
 
   async renderZones(root: HTMLElement | null, zones: ZoneLayoutSpec[]): Promise<void> {
     this.dispose();
+    const epoch = this.renderEpoch;
     const sorted = [...zones].sort((a, b) => a.zIndex - b.zIndex);
     const nowUtc = this.opts.clock.nowUtcMs();
 
     for (const zone of sorted) {
+      if (epoch !== this.renderEpoch) return;
       if (zone.items.length === 0) continue;
 
       const zoneEl =
@@ -142,7 +146,9 @@ export class MultizoneCompositor {
       durations,
     );
     const item = zone.items[pos.itemIndex] ?? zone.items[0];
+    const epoch = this.renderEpoch;
     await this.renderItem(zone.zoneId, zoneEl, item, pos.offsetMs / 1000);
+    if (epoch !== this.renderEpoch) return;
 
     if (zone.items.length > 1 && !item.infinite) {
       const remainingMs = Math.max(1000, item.durationMs - pos.offsetMs);
@@ -160,9 +166,14 @@ export class MultizoneCompositor {
     item: ZonePlaylistItem,
     startSec: number,
   ): Promise<void> {
-    // 1. RTSP streams cannot play natively inside Smart TV / Web Player sandboxes
-    if (isRtspSource(item) && !this.opts.capabilities.capabilities.rtsp_native) {
-      this.opts.onWarning?.('UNSUPPORTED_RTSP', `zone=${zoneId} url=${item.url}`);
+    const epoch = this.renderEpoch;
+    this.opts.videoPool.release(zoneId);
+    this.imageRenderer.release(zoneId);
+    this.iframeRenderer.release(zoneId);
+
+    // Streams without a signed digest retain their explicit stream policy.
+    if (item.sha256 === undefined && isRtspSource(item) && !this.opts.capabilities.capabilities.rtsp_native) {
+      this.opts.onWarning?.('UNSUPPORTED_RTSP', `zone=${zoneId}`);
       this.imageRenderer.mount(container, zoneId, {
         src: item.fallbackPosterUrl || '',
         alt: 'RTSP unavailable on web player',
@@ -170,28 +181,32 @@ export class MultizoneCompositor {
       return;
     }
 
-    // 2. Pre-Playback Integrity Gate when cached blob SHA-256 is present
     let resolvedSrc = item.url;
     let isBlobUrl = false;
-    if (item.sha256) {
-      const verified = await this.opts.cache.verifyForPlayback(item.assetId, item.sha256);
-      if (
-        verified &&
-        typeof Blob !== 'undefined' &&
-        typeof URL !== 'undefined' &&
-        typeof URL.createObjectURL === 'function'
-      ) {
-        const mime =
-          item.type === 'video'
-            ? 'video/mp4'
-            : item.type === 'image'
-              ? 'image/jpeg'
-              : 'application/octet-stream';
-        const copy = new Uint8Array(verified.byteLength);
-        copy.set(verified);
-        resolvedSrc = URL.createObjectURL(new Blob([copy.buffer], { type: mime }));
-        isBlobUrl = true;
+    if (item.sha256 !== undefined) {
+      let verified: Uint8Array | null = null;
+      try {
+        if (/^[0-9a-f]{64}$/i.test(item.sha256.trim())) {
+          verified = await this.opts.cache.verifyForPlayback(item.assetId, item.sha256);
+        }
+      } catch (error) {
+        if (error instanceof TamperDetectedError) this.opts.onWarning?.('TAMPER_DETECTED');
       }
+      if (epoch !== this.renderEpoch) return;
+      if (!verified || !['image', 'video'].includes(item.type) ||
+          typeof Blob === 'undefined' || typeof URL.createObjectURL !== 'function') {
+        // Never send the original URL (or a remote poster) to a renderer for a hashed asset.
+        if (container) container.textContent = 'Verified media unavailable';
+        return;
+      }
+      const mime = item.mimeType?.toLowerCase();
+      const safeMime = item.type === 'video'
+        ? (/^video\/(?:mp4|webm|ogg|quicktime)$/.test(mime ?? '') ? mime : 'video/mp4')
+        : (/^image\/(?:png|jpe?g|gif|webp|avif|bmp|svg\+xml)$/.test(mime ?? '') ? mime : 'image/jpeg');
+      const copy = new Uint8Array(verified.byteLength);
+      copy.set(verified);
+      resolvedSrc = URL.createObjectURL(new Blob([copy.buffer], { type: safeMime }));
+      isBlobUrl = true;
     }
 
     // 3. Dispatch to zone renderer
@@ -201,7 +216,7 @@ export class MultizoneCompositor {
         src: resolvedSrc,
         isBlobUrl,
         isHls: item.type === 'hls',
-        fallbackPosterUrl: item.fallbackPosterUrl,
+        fallbackPosterUrl: isBlobUrl ? undefined : item.fallbackPosterUrl,
         startPositionSec: startSec,
       });
       return;
@@ -223,10 +238,22 @@ export class MultizoneCompositor {
     }
 
     if (item.type === 'html5' || item.type === 'plugin') {
+      let allowedOrigin: string | undefined;
+      if (item.type === 'plugin' && this.opts.serverBaseUrl) {
+        try {
+          const server = new URL(this.opts.serverBaseUrl);
+          const frame = new URL(resolvedSrc);
+          if (frame.protocol === 'https:' && frame.origin === server.origin &&
+              frame.pathname.startsWith('/api/v1/device/plugins/')) {
+            allowedOrigin = server.origin;
+          }
+        } catch { /* An unknown origin never gets the SDK bridge. */ }
+      }
       this.iframeRenderer.mount(container, zoneId, {
         src: resolvedSrc,
-        allowPermissions: item.allowPermissions,
-        onSdkMessage: this.opts.onSdkMessage
+        allowedOrigin,
+        allowPermissions: allowedOrigin ? item.allowPermissions : undefined,
+        onSdkMessage: allowedOrigin && this.opts.onSdkMessage
           ? (type, payload) => this.opts.onSdkMessage?.(zoneId, type, payload)
           : undefined,
       });
@@ -244,6 +271,7 @@ export class MultizoneCompositor {
   }
 
   dispose(): void {
+    this.renderEpoch++;
     for (const timer of this.zoneTimers.values()) {
       clearTimeout(timer);
     }

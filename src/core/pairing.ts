@@ -52,14 +52,10 @@ function base64ToBytes(b64: string): Uint8Array {
 
 function randomBytes(length: number): Uint8Array {
   const buf = new Uint8Array(length);
-  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
-    globalThis.crypto.getRandomValues(buf);
-    return buf;
+  if (typeof globalThis.crypto?.getRandomValues !== 'function') {
+    throw new Error('Secure random number generation is required to pair this player');
   }
-  for (let i = 0; i < length; i++) {
-    buf[i] = Math.floor(Math.random() * 256);
-  }
-  return buf;
+  return globalThis.crypto.getRandomValues(buf);
 }
 
 export async function generateWebDeviceIdentity(): Promise<WebDeviceIdentity> {

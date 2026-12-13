@@ -1,4 +1,7 @@
-const CACHE_NAME = 'whysignage-web-player-shell-v2.31.0';
+const CACHE_PREFIX = 'whysignage-web-player-shell-';
+const CACHE_NAME = CACHE_PREFIX + 'v2.32.1-r1';
+const SHELL_URL = new URL('./index.html', self.location.href);
+const SHELL_ROOT = new URL('./', SHELL_URL);
 const CORE_SHELL_ASSETS = [
   './',
   './index.html',
@@ -28,7 +31,7 @@ self.addEventListener('message', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
@@ -38,18 +41,34 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
+  if (req.mode === 'navigate') {
+    // Pairing links carry parameters consumed by the page. Return the same
+    // canonical document without storing (or redirecting away from) that URL.
+    if (url.pathname !== SHELL_ROOT.pathname && url.pathname !== SHELL_URL.pathname) return;
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) => cache.match(SHELL_URL.href))
+        .then((shell) => shell || fetch(req, { cache: 'no-store' }))
+    );
+    return;
+  }
+
+  // Cache only static player assets, never API traffic or parameterized requests.
+  if (url.search || !url.pathname.startsWith(SHELL_ROOT.pathname)) return;
+  const path = url.pathname.slice(SHELL_ROOT.pathname.length);
+  const isStatic = path === 'manifest.webmanifest' || path === 'icon.svg' ||
+    /^(?:assets|chunks)\/[\w-]+-[\w-]+\.(?:js|css)$/.test(path);
+  if (!isStatic) return;
 
   event.respondWith(
-    caches.match(req).then((cached) => {
+    caches.open(CACHE_NAME).then((cache) => cache.match(req).then((cached) => {
       if (cached) return cached;
-      return fetch(req).then((resp) => {
-        if (resp && resp.ok && resp.type === 'basic') {
-          const copy = resp.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+      return fetch(req).then(async (resp) => {
+        if (resp && resp.ok && resp.type === 'basic' && !resp.redirected) {
+          // A storage error must not prevent playback while online.
+          try { await cache.put(req, resp.clone()); } catch {}
         }
         return resp;
       });
-    })
+    }))
   );
 });

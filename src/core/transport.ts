@@ -1,7 +1,7 @@
 import type { DeviceCapabilitiesEnvelope } from './capabilities';
 import type { SntpClock } from './sync';
 
-export const WEB_PLAYER_APP_VERSION = '2.32.0';
+export const WEB_PLAYER_APP_VERSION = '2.32.1';
 export const WEB_PLAYER_MIN_CORE_VERSION = '2.52.0';
 
 export type TelemetryWarningCode =

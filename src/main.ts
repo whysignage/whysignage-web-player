@@ -1,12 +1,15 @@
 import { detectDeviceCapabilities } from './core/capabilities';
 import { OfflineMediaCache } from './core/cache';
-import { MemorySequenceStore, type SequenceStore } from './core/crypto-pqc';
+import type { SequenceStore } from './core/crypto-pqc';
 import {
+  DeviceManifestHttpError,
   WebDeviceClient,
   compileManifestToZones,
   extractWayfinderBuildingId,
+  manifestValidUntil,
   type FetchLike,
   type ServerManifest,
+  type SignedManifestEnvelope,
 } from './core/device-client';
 import { WebPlayerOtaController } from './core/ota-updater';
 import {
@@ -39,7 +42,7 @@ import {
 import { OnboardingOverlay } from './ui/onboarding';
 
 const IDENTITY_STORAGE_KEY = 'whysignage_web_identity_v2';
-const LAST_MANIFEST_STORAGE_KEY = 'whysignage_last_manifest_v2';
+const LAST_MANIFEST_STORAGE_KEY = 'whysignage_signed_manifest_v3';
 
 function selectAdapter(platform: string): PlatformAdapter {
   if (platform === 'tizen') return new TizenAdapter();
@@ -67,24 +70,29 @@ function saveIdentity(identity: WebDeviceIdentity): void {
   }
 }
 
-function loadStoredManifest(): ServerManifest | null {
+function loadStoredManifest(scope: string): SignedManifestEnvelope | null {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(LAST_MANIFEST_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as ServerManifest) : null;
-  } catch {
-    return null;
-  }
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LAST_MANIFEST_STORAGE_KEY) : null;
+    const record = raw ? JSON.parse(raw) : null;
+    if (record?.scope === scope && record.envelope && typeof record.envelope === 'object') {
+      return record.envelope as SignedManifestEnvelope;
+    }
+  } catch { /* Corrupt or unavailable storage cannot supply a manifest. */ }
+  return null;
 }
 
-function saveManifest(manifest: ServerManifest): void {
+function saveManifest(scope: string, envelope: SignedManifestEnvelope): void {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(LAST_MANIFEST_STORAGE_KEY, JSON.stringify(manifest));
+      localStorage.setItem(LAST_MANIFEST_STORAGE_KEY, JSON.stringify({ scope, envelope }));
     }
-  } catch {
-    // Ignore quota failures
-  }
+  } catch { /* Offline playback unavailable if storage cannot persist the envelope. */ }
+}
+
+function clearStoredManifest(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(LAST_MANIFEST_STORAGE_KEY);
+  } catch { /* Storage may be disabled. */ }
 }
 
 export function dispatchTransportMessage(opts: {
@@ -190,7 +198,6 @@ export class WebPlayerRuntime {
   readonly wayfinderRenderer: WayfinderZoneRenderer;
   private readonly opts: WebPlayerRuntimeOptions;
   private readonly fetchImpl: FetchLike;
-  private readonly sequenceStore: SequenceStore;
   readonly otaController: WebPlayerOtaController;
   private deviceClient: WebDeviceClient | null = null;
   private transport: SignageTransport | null = null;
@@ -203,12 +210,12 @@ export class WebPlayerRuntime {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private otaTimer: ReturnType<typeof setInterval> | null = null;
+  private manifestExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(opts: WebPlayerRuntimeOptions) {
     this.opts = opts;
     this.identity = opts.identity;
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
-    this.sequenceStore = opts.sequenceStore ?? new MemorySequenceStore();
     this.otaController =
       opts.otaController ??
       new WebPlayerOtaController({
@@ -251,7 +258,7 @@ export class WebPlayerRuntime {
         baseUrl: cleanBase,
         identity: this.identity,
         fetchImpl: this.fetchImpl,
-        sequenceStore: this.sequenceStore,
+        sequenceStore: this.opts.sequenceStore,
         onIdentityUpdated: (next) => {
           this.identity = next;
           saveIdentity(next);
@@ -338,6 +345,8 @@ export class WebPlayerRuntime {
           clearInterval(this.pollTimer);
           this.pollTimer = null;
         }
+        clearStoredManifest();
+        this.clearPlayback();
         this.opts.onStatus?.('Device revoked by administrator', updated);
       } else {
         this.opts.onStatus?.(
@@ -357,7 +366,7 @@ export class WebPlayerRuntime {
   }
 
   async startApprovedSession(): Promise<void> {
-    if (!this.identity.serverUrl || !this.identity.deviceId) {
+    if (!this.identity.serverUrl || !this.identity.deviceId || this.identity.pairingState !== 'approved') {
       return;
     }
     const client = this.ensureDeviceClient(this.identity.serverUrl);
@@ -371,10 +380,18 @@ export class WebPlayerRuntime {
       this.opts.root.style.background = '#0B0F19';
     }
 
-    const cached = loadStoredManifest();
-    if (cached && !this.lastManifest) {
-      this.lastManifest = cached;
-      await this.renderManifest(cached);
+    const scope = client.manifestCacheScope;
+    const envelope = loadStoredManifest(scope);
+    if (envelope && !this.lastManifest) {
+      try {
+        const cached = await client.verifyCachedManifest(envelope);
+        if (this.identity.pairingState === 'approved' && client.manifestCacheScope === scope) {
+          if (this.acceptPlaybackManifest(cached, envelope)) await this.renderManifest(cached);
+        }
+      } catch {
+        // Invalid, expired or superseded cache is never rendered. Try the server below.
+        clearStoredManifest();
+      }
     }
 
     if (!this.transport) {
@@ -446,17 +463,25 @@ export class WebPlayerRuntime {
     this.syncInFlight = true;
     try {
       const client = this.ensureDeviceClient(this.identity.serverUrl);
-      const { manifest } = await client.fetchVerifiedManifest();
-      this.lastManifest = manifest;
-      saveManifest(manifest);
+      const scope = client.manifestCacheScope;
+      const { manifest, envelope } = await client.fetchVerifiedManifest();
+      if (this.identity.pairingState !== 'approved' || client.manifestCacheScope !== scope) return null;
+      if (!this.acceptPlaybackManifest(manifest, envelope)) return this.lastManifest;
+      saveManifest(scope, envelope);
 
       if (manifest.locale) {
         this.activeLocale = normalizeWebPlayerLocale(manifest.locale);
       }
 
-      await client.syncManifestAssets(manifest, this.opts.cache);
+      await client.syncManifestAssets(manifest, this.opts.cache, () => {
+        this.opts.onWarning?.('TAMPER_DETECTED');
+        this.transport?.reportWarning('TAMPER_DETECTED');
+      });
+      if (this.lastManifest !== manifest) return this.lastManifest;
       await this.prefetchMissingWayfinderBuildings(client, manifest);
+      if (this.lastManifest !== manifest) return this.lastManifest;
       await this.renderManifest(manifest);
+      if (this.lastManifest !== manifest) return this.lastManifest;
 
       const firstStream =
         manifest.audio_layer?.enabled
@@ -471,6 +496,13 @@ export class WebPlayerRuntime {
         });
       }
       return manifest;
+    } catch (error) {
+      if (error instanceof DeviceManifestHttpError && (error.status === 401 || error.status === 403)) {
+        clearStoredManifest();
+        this.clearPlayback();
+        this.opts.onStatus?.('Player authorization no longer accepted', this.identity);
+      }
+      return this.lastManifest;
     } finally {
       this.syncInFlight = false;
       if (this.syncQueued) {
@@ -478,6 +510,35 @@ export class WebPlayerRuntime {
         void this.syncAndRenderManifest();
       }
     }
+  }
+
+  private acceptPlaybackManifest(manifest: ServerManifest, envelope: SignedManifestEnvelope): boolean {
+    const until = manifestValidUntil(manifest, envelope);
+    if (!Number.isFinite(until) || until <= Date.now()) return false;
+    if (this.manifestExpiryTimer) clearTimeout(this.manifestExpiryTimer);
+    this.lastManifest = manifest;
+    const enforceExpiry = () => {
+      if (this.lastManifest !== manifest) return;
+      const remaining = until - Date.now();
+      if (remaining > 0) {
+        this.manifestExpiryTimer = setTimeout(enforceExpiry, Math.min(remaining, 0x7fff_ffff));
+        return;
+      }
+      clearStoredManifest();
+      this.clearPlayback();
+    };
+    this.manifestExpiryTimer = setTimeout(enforceExpiry, Math.min(until - Date.now(), 0x7fff_ffff));
+    return true;
+  }
+
+  private clearPlayback(): void {
+    if (this.manifestExpiryTimer) clearTimeout(this.manifestExpiryTimer);
+    this.manifestExpiryTimer = null;
+    this.lastManifest = null;
+    this.playlistOverrides = {};
+    this.extraWayfinderBuildings = {};
+    this.compositor.dispose();
+    this.opts.audioLayer.stop();
   }
 
   private async prefetchMissingWayfinderBuildings(
@@ -542,32 +603,32 @@ export class WebPlayerRuntime {
     if (type !== 'whysignage:widget_event' && type !== 'whysignage:deeplink') {
       return;
     }
-    const p = (
-      payload && typeof payload === 'object' ? payload : {}
-    ) as Record<string, unknown>;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+    const p = payload as Record<string, unknown>;
     const rawUri = typeof p.url === 'string' ? p.url : typeof p.uri === 'string' ? p.uri : '';
-    if (rawUri.startsWith('whysignage://locale/set')) {
-      const parsed = new URL(rawUri);
-      const loc = parsed.searchParams.get('lang') ?? parsed.searchParams.get('loc');
-      if (loc) {
-        this.activeLocale = normalizeWebPlayerLocale(loc);
-        this.compositor.broadcastToIframes('whysignage:locale.changed', {
-          locale: this.activeLocale,
-          lang: this.activeLocale,
-        });
-        if (this.lastManifest) {
+    if (rawUri) {
+      let parsed: URL;
+      try { parsed = new URL(rawUri); } catch { return; }
+      if (parsed.protocol !== 'whysignage:' || parsed.username || parsed.password || parsed.port) return;
+      if (parsed.hostname === 'locale' && parsed.pathname === '/set') {
+        const loc = parsed.searchParams.get('lang') ?? parsed.searchParams.get('loc');
+        if (loc && loc.length <= 35) {
+          this.activeLocale = normalizeWebPlayerLocale(loc);
+          this.compositor.broadcastToIframes('whysignage:locale.changed', {
+            locale: this.activeLocale,
+            lang: this.activeLocale,
+          });
+          if (this.lastManifest) await this.renderManifest(this.lastManifest);
+        }
+        return;
+      }
+      if (parsed.hostname === 'playlist' && parsed.pathname === '/switch') {
+        const pid = parsed.searchParams.get('id');
+        const targetZone = parsed.searchParams.get('zone') || zoneId;
+        if (targetZone === zoneId && pid && this.lastManifest?.playlists.some((p) => p.id === pid)) {
+          this.playlistOverrides[zoneId] = pid;
           await this.renderManifest(this.lastManifest);
         }
-      }
-      return;
-    }
-    if (rawUri.startsWith('whysignage://playlist/switch')) {
-      const parsed = new URL(rawUri);
-      const pid = parsed.searchParams.get('id') ?? '';
-      const targetZone = parsed.searchParams.get('zone') || zoneId;
-      if (pid && this.lastManifest) {
-        this.playlistOverrides[targetZone] = pid;
-        await this.renderManifest(this.lastManifest);
       }
       return;
     }
@@ -579,7 +640,7 @@ export class WebPlayerRuntime {
           : typeof p.loc === 'string'
             ? p.loc
             : '';
-    if (loc) {
+    if (loc && loc.length <= 35) {
       this.activeLocale = normalizeWebPlayerLocale(loc);
       this.compositor.broadcastToIframes('whysignage:locale.changed', {
         locale: this.activeLocale,
@@ -629,7 +690,7 @@ export class WebPlayerRuntime {
     }
     this.transport?.close();
     this.transport = null;
-    this.compositor.dispose();
+    this.clearPlayback();
   }
 }
 
@@ -685,7 +746,12 @@ export async function bootstrapWebPlayer(root: HTMLElement): Promise<void> {
 
   let identity = loadStoredIdentity();
   if (!identity) {
-    identity = await generateWebDeviceIdentity();
+    try {
+      identity = await generateWebDeviceIdentity();
+    } catch {
+      root.textContent = 'Pairing requires a browser with secure cryptography.';
+      return;
+    }
     saveIdentity(identity);
   }
   const qrUri = await buildWebPairingQrUri(identity);

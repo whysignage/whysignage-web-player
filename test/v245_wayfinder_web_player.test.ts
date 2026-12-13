@@ -16,6 +16,7 @@ import {
 
 interface FakeElement {
   tagName: string;
+  contentWindow?: object;
   children: FakeElement[];
   parentNode: FakeElement | null;
   dataset: Record<string, string>;
@@ -45,6 +46,7 @@ function createFakeDOM() {
   const makeEl = (tagName: string): FakeElement => {
     const el: FakeElement = {
       tagName: tagName.toLowerCase(),
+      contentWindow: tagName === 'iframe' ? {} : undefined,
       children: [],
       parentNode: null,
       dataset: {},
@@ -100,6 +102,7 @@ function createFakeDOM() {
     createElementNS: (_ns: string, tag: string) => makeEl(tag),
   };
   const fakeWindow = {
+    location: { origin: 'https://player.local' },
     addEventListener: (ev: string, fn: (ev: unknown) => void) => {
       windowListeners[ev] = windowListeners[ev] ?? [];
       windowListeners[ev].push(fn);
@@ -322,6 +325,7 @@ describe('v2.45 Web Player Wayfinder & SDK Bridge', () => {
       const renderer = new IframeZoneRenderer();
       const frame = renderer.mount(null, 'z-ai', {
         src: 'https://plugin.local/voice/index.html',
+        allowedOrigin: 'https://plugin.local',
         allowPermissions: 'microphone; camera',
         onSdkMessage: (type, payload) => received.push({ type, payload }),
       }) as unknown as FakeElement;
@@ -330,14 +334,17 @@ describe('v2.45 Web Player Wayfinder & SDK Bridge', () => {
 
       dom.fakeWindow.dispatchMessage({
         origin: 'https://plugin.local',
+        source: frame.contentWindow,
         data: { type: 'whysignage:widget_event', payload: { intent: 'wayfinder:bldg-hq' } },
       });
       dom.fakeWindow.dispatchMessage({
         origin: 'https://plugin.local',
+        source: frame.contentWindow,
         data: { type: 'whysignage:deeplink', payload: { url: 'whysignage://locale/set?lang=it' } },
       });
       dom.fakeWindow.dispatchMessage({
         origin: 'https://plugin.local',
+        source: frame.contentWindow,
         data: { type: 'evil:arbitrary_event', payload: {} },
       });
 

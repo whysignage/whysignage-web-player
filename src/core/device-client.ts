@@ -4,6 +4,7 @@ import {
   DOMAIN_OTA_V2,
   PROFILE_HYBRID_V2,
   PqcVerifyException,
+  MemorySequenceStore,
   WebStorageSequenceStore,
   decodeBase64UrlStrict,
   verifyEnvelopeV2,
@@ -12,7 +13,7 @@ import {
   type SequenceStore,
   type SignedEnvelopeV2,
 } from './crypto-pqc';
-import { sha256HexLower, type OfflineMediaCache } from './cache';
+import { TamperDetectedError, sha256HexLower, type OfflineMediaCache } from './cache';
 import { applyApprovedPairStatus, type WebDeviceIdentity } from './pairing';
 import { WEB_PLAYER_MIN_CORE_VERSION } from './transport';
 import type { ZoneLayoutSpec, ZonePlaylistItem } from '../renderer/multizone';
@@ -402,11 +403,78 @@ export type FetchLike = (
   init?: RequestInit,
 ) => Promise<Response>;
 
+const LEGACY_OFFLINE_MAX_AGE_MS = 24 * 60 * 60_000;
+const LEGACY_OFFLINE_CLOCK_SKEW_MS = 5 * 60_000;
+
+export function manifestValidUntil(manifest: ServerManifest, envelope: SignedManifestEnvelope): number {
+  return envelope.envelope_v2
+    ? Date.parse(envelope.envelope_v2.expires_at_utc)
+    : Date.parse(manifest.issued_at_utc) + LEGACY_OFFLINE_MAX_AGE_MS;
+}
+
+export class DeviceManifestHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`Device manifest HTTP ${status}`);
+  }
+}
+
 export class WebDeviceClient {
   readonly baseUrl: string;
   private identity: WebDeviceIdentity;
   private readonly fetchImpl: FetchLike;
-  private readonly sequenceStore: SequenceStore;
+  private readonly sequenceStoreOverride?: SequenceStore;
+  private readonly memorySequenceStore = new MemorySequenceStore();
+
+  private get sequenceStore(): SequenceStore {
+    if (this.sequenceStoreOverride) return this.sequenceStoreOverride;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        return new WebStorageSequenceStore(localStorage, `whysignage_manifest_seq_v3:${this.manifestCacheScope}`);
+      }
+    } catch { /* No persistent storage available. */ }
+    return this.memorySequenceStore;
+  }
+
+  get manifestCacheScope(): string {
+    return sha256HexLower(textEncoder.encode(JSON.stringify([
+      this.baseUrl, this.identity.serverId, this.identity.deviceId,
+      this.identity.ed25519PubB64u, this.identity.pinnedServerKeyId,
+      this.identity.pinnedServerEd25519B64u, this.identity.pinnedServerMldsa65B64u,
+    ])));
+  }
+
+  private assertManifestDevice(manifest: ServerManifest): void {
+    if (this.identity.pairingState !== 'approved' || !this.identity.deviceId ||
+        manifest?.device_id !== this.identity.deviceId) {
+      throw new PqcVerifyException('invalid_envelope', 'Manifest is not assigned to this player');
+    }
+  }
+
+  async verifyCachedManifest(envelope: SignedManifestEnvelope, nowUtcMs = Date.now()): Promise<ServerManifest> {
+    // Re-verification of the last accepted envelope is not a new network message.
+    // The usual signature, pinned key, domain, minimum profile and expiry checks still apply.
+    const manifest = await verifySignedManifestEnvelope(envelope, this.identity, {
+      nowUtcMs,
+      skipReplayCheck: true,
+    });
+    this.assertManifestDevice(manifest);
+    const hybrid = envelope.envelope_v2;
+    if (hybrid) {
+      if (!Number.isSafeInteger(hybrid.sequence_number) || hybrid.sequence_number <= 0 ||
+          hybrid.sequence_number !== this.sequenceStore.getLastAccepted(hybrid.key_id, DOMAIN_MANIFEST_V2) ||
+          Date.parse(hybrid.issued_at_utc) !== this.sequenceStore.getLastAccepted('last-hybrid-issue-time', DOMAIN_MANIFEST_V2)) {
+        throw new PqcVerifyException('replay_rejected', 'Cached manifest is not the latest accepted sequence');
+      }
+    } else {
+      const issuedAt = Date.parse(manifest.issued_at_utc);
+      if (!Number.isFinite(issuedAt) || issuedAt > nowUtcMs + LEGACY_OFFLINE_CLOCK_SKEW_MS ||
+          nowUtcMs - issuedAt > LEGACY_OFFLINE_MAX_AGE_MS ||
+          issuedAt !== this.sequenceStore.getLastAccepted('legacy-ed25519', DOMAIN_MANIFEST_V2)) {
+        throw new PqcVerifyException('replay_rejected', 'Cached legacy manifest is stale or no longer current');
+      }
+    }
+    return manifest;
+  }
   private readonly onIdentityUpdated?: (next: WebDeviceIdentity) => void;
 
   constructor(opts: {
@@ -420,7 +488,7 @@ export class WebDeviceClient {
     this.identity = opts.identity;
     this.fetchImpl =
       opts.fetchImpl ?? ((input, init) => fetch(input, init));
-    this.sequenceStore = opts.sequenceStore ?? new WebStorageSequenceStore();
+    this.sequenceStoreOverride = opts.sequenceStore;
     this.onIdentityUpdated = opts.onIdentityUpdated;
   }
 
@@ -473,20 +541,36 @@ export class WebDeviceClient {
       headers: buildDeviceAuthHeaders(this.identity, 'GET', path),
     });
     if (!resp.ok) {
-      throw new Error(`Device manifest HTTP ${resp.status}`);
+      throw new DeviceManifestHttpError(resp.status);
     }
     const envelope = (await resp.json()) as SignedManifestEnvelope;
+    const sequenceStore = this.sequenceStore;
     const manifest = await verifySignedManifestEnvelope(envelope, this.identity, {
-      sequenceStore: this.sequenceStore,
+      sequenceStore: {
+        getLastAccepted: (key, domain) => sequenceStore.getLastAccepted(key, domain),
+        commit: () => { /* Commit only after device binding is verified. */ },
+      },
       skipReplayCheck: opts.skipReplayCheck,
       nowUtcMs: opts.nowUtcMs,
     });
+    this.assertManifestDevice(manifest);
+    if (!opts.skipReplayCheck) {
+      const hybrid = envelope.envelope_v2;
+      if (hybrid) {
+        sequenceStore.commit(hybrid.key_id, DOMAIN_MANIFEST_V2, hybrid.sequence_number);
+        sequenceStore.commit('last-hybrid-issue-time', DOMAIN_MANIFEST_V2, Date.parse(hybrid.issued_at_utc));
+      } else {
+        const issuedAt = Date.parse(manifest.issued_at_utc);
+        if (Number.isFinite(issuedAt)) sequenceStore.commit('legacy-ed25519', DOMAIN_MANIFEST_V2, issuedAt);
+      }
+    }
     return { manifest, envelope };
   }
 
   async syncManifestAssets(
     manifest: ServerManifest,
     cache: OfflineMediaCache,
+    onTamper?: () => void,
   ): Promise<void> {
     for (const purgedSha of manifest.purged_asset_hashes ?? []) {
       await cache.deleteBlob(purgedSha);
@@ -495,18 +579,22 @@ export class WebDeviceClient {
       const sha = (asset.sha256_hash ?? '').trim().toLowerCase();
       if (!sha || !asset.download_path) continue;
       if (asset.tags?.includes('plugin_asset')) continue;
-      if (await cache.has(sha)) continue;
-
-      const dlUrl = asset.download_path.startsWith('http')
-        ? new URL(asset.download_path)
-        : new URL(`${this.baseUrl}${asset.download_path.startsWith('/') ? '' : '/'}${asset.download_path}`);
-      const resp = await this.fetchImpl(dlUrl.toString(), {
-        method: 'GET',
-        headers: buildDeviceAuthHeaders(this.identity, 'GET', dlUrl.pathname),
-      });
-      if (!resp.ok) continue;
-      const bytes = new Uint8Array(await resp.arrayBuffer());
-      await cache.putVerifiedBlob(sha, bytes);
+      try {
+        if (await cache.has(sha)) continue;
+        const dlUrl = new URL(asset.download_path, `${this.baseUrl}/`);
+        if (dlUrl.protocol !== 'https:' && dlUrl.protocol !== 'http:') continue;
+        const sameOrigin = dlUrl.origin === new URL(this.baseUrl).origin;
+        const resp = await this.fetchImpl(dlUrl.toString(), {
+          method: 'GET',
+          headers: sameOrigin ? buildDeviceAuthHeaders(this.identity, 'GET', dlUrl.pathname) : undefined,
+        });
+        if (!resp.ok) continue;
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        await cache.putVerifiedBlob(sha, bytes);
+      } catch (error) {
+        if (error instanceof TamperDetectedError) onTamper?.();
+        // One unavailable/corrupt asset must not block other verified zones.
+      }
     }
   }
 
@@ -712,7 +800,8 @@ function mapItem(
     assetId: src.media_id || src.id || `item-${src.order}`,
     type: zoneType,
     url: resolvedUrl,
-    sha256: asset?.sha256_hash,
+    sha256: src.media_id ? (asset?.sha256_hash ?? '') : undefined,
+    mimeType: asset?.mime_type,
     durationMs: src.duration_ms > 0 ? src.duration_ms : 10_000,
     infinite: Boolean(src.infinite),
     wayfinderBuildingId: inferredBuildingId,
