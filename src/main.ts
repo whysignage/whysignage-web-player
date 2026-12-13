@@ -232,6 +232,7 @@ export class WebPlayerRuntime {
         clock: opts.clock,
         videoPool: opts.videoPool,
         wayfinderRenderer: this.wayfinderRenderer,
+        matchdayClient: () => this.deviceClient,
         locale: this.activeLocale,
         onWarning: (code) => {
           opts.onWarning?.(code);

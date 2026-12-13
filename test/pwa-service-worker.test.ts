@@ -21,7 +21,7 @@ function worker(active = false) {
   const addAll = vi.fn(async () => {});
   const open = vi.fn(async () => ({ match, put, addAll }));
   const deleteCache = vi.fn(async () => true);
-  const keys = vi.fn(async () => ['whysignage-web-player-shell-v2.31.0', 'unrelated-app', 'whysignage-web-player-shell-v2.32.2-r1']);
+  const keys = vi.fn(async () => ['whysignage-web-player-shell-v2.31.0', 'unrelated-app', 'whysignage-web-player-shell-v2.32.3-r1']);
   const fetch = vi.fn(async (): Promise<unknown> => { throw new Error('offline'); });
   const skipWaiting = vi.fn(async () => {});
   const claim = vi.fn(async () => {});
