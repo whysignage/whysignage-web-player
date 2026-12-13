@@ -70,3 +70,13 @@ enable the Core plugin SDK bridge and permitted camera/microphone access.
 Ordinary embeds and same-origin plugin frames are sandboxed without access to
 the bridge or the player's storage. New pairing requires
 `crypto.getRandomValues`; there is no weaker fallback.
+
+### Browser update trust
+
+A signed Core rollout is authenticated metadata, not proof of which browser
+service worker is waiting. The Web Player never remotely forces that worker to
+activate or claims that an unverified browser update was applied. Publish Web
+Player assets through the trusted HTTPS player origin and restart/close all
+player-origin tabs during a maintenance window so the browser can activate the
+new worker normally. Tizen/webOS packages should be installed using their
+platform update controls.

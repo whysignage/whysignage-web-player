@@ -1,7 +1,7 @@
 import type { DeviceCapabilitiesEnvelope } from './capabilities';
 import type { SntpClock } from './sync';
 
-export const WEB_PLAYER_APP_VERSION = '2.32.1';
+export const WEB_PLAYER_APP_VERSION = '2.32.2';
 export const WEB_PLAYER_MIN_CORE_VERSION = '2.52.0';
 
 export type TelemetryWarningCode =
@@ -71,6 +71,7 @@ export class SignageTransport {
     if (typeof WebSocket === 'undefined') return;
     this.closed = false;
     const url = typeof this.opts.wsUrl === 'function' ? this.opts.wsUrl() : this.opts.wsUrl;
+    const authenticatedCoreTransport = new URL(url).protocol === 'wss:';
     this.ws = new WebSocket(url);
     this.ws.onopen = () => {
       this.reconnectAttempt = 0;
@@ -83,6 +84,8 @@ export class SignageTransport {
     this.ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(String(ev.data)) as { type?: string; payload?: unknown };
+        if (!authenticatedCoreTransport &&
+            !['manifest_update', 'manifest_updated'].includes(msg.type ?? '')) return;
         if (msg.type === 'sntp_pong' && msg.payload && typeof msg.payload === 'object') {
           const p = msg.payload as Record<string, number>;
           if (p.t1_ms && p.t2_ms && p.t3_ms) {

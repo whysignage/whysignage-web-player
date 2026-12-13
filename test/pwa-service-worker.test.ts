@@ -21,7 +21,7 @@ function worker(active = false) {
   const addAll = vi.fn(async () => {});
   const open = vi.fn(async () => ({ match, put, addAll }));
   const deleteCache = vi.fn(async () => true);
-  const keys = vi.fn(async () => ['whysignage-web-player-shell-v2.31.0', 'unrelated-app', 'whysignage-web-player-shell-v2.32.1-r1']);
+  const keys = vi.fn(async () => ['whysignage-web-player-shell-v2.31.0', 'unrelated-app', 'whysignage-web-player-shell-v2.32.2-r1']);
   const fetch = vi.fn(async (): Promise<unknown> => { throw new Error('offline'); });
   const skipWaiting = vi.fn(async () => {});
   const claim = vi.fn(async () => {});
@@ -43,8 +43,8 @@ function worker(active = false) {
     handlers.get('fetch')!({ request: { url, mode, method }, respondWith: (p) => { response = p; } });
     return response;
   };
-  const authorizeUpdate = () => handlers.get('message')!({ data: { type: 'WHYSIGNAGE_SKIP_WAITING' } });
-  return { shell, match, put, fetch, request, life, addAll, deleteCache, skipWaiting, claim, authorizeUpdate };
+  const hasRemoteActivationHandler = () => handlers.has('message');
+  return { shell, match, put, fetch, request, life, addAll, deleteCache, skipWaiting, claim, hasRemoteActivationHandler };
 }
 
 describe('PWA offline app shell', () => {
@@ -94,13 +94,12 @@ describe('PWA offline app shell', () => {
     expect(w.put).toHaveBeenCalledWith({ url, mode: 'cors', method: 'GET' }, clone);
   });
 
-  it('stages an update until explicitly approved and preserves unrelated caches', async () => {
+  it('leaves activation to the browser lifecycle and preserves unrelated caches', async () => {
     const w = worker(true);
     await w.life('install');
     expect(w.addAll).toHaveBeenCalledWith(['./', './index.html', './manifest.webmanifest']);
     expect(w.skipWaiting).not.toHaveBeenCalled();
-    w.authorizeUpdate();
-    expect(w.skipWaiting).toHaveBeenCalledOnce();
+    expect(w.hasRemoteActivationHandler()).toBe(false);
     await w.life('activate');
     expect(w.deleteCache.mock.calls).toEqual([['whysignage-web-player-shell-v2.31.0']]);
     expect(w.claim).toHaveBeenCalledOnce();
