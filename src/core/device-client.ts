@@ -18,6 +18,7 @@ import { applyApprovedPairStatus, type WebDeviceIdentity } from './pairing';
 import { WEB_PLAYER_MIN_CORE_VERSION } from './transport';
 import type { ZoneLayoutSpec, ZonePlaylistItem } from '../renderer/multizone';
 import type { WayfinderBuilding } from '../renderer/wayfinder';
+import {boundedMatchdayBody, matchdayIDFromPlaylistURL, matchdayIDPattern, type MatchdayFrame} from '../renderer/matchday';
 
 export interface ServerManifestAsset {
   id: string;
@@ -598,6 +599,35 @@ export class WebDeviceClient {
     }
   }
 
+  private async getMatchday(id: string, suffix: string, signal: AbortSignal): Promise<Response> {
+    if(!matchdayIDPattern.test(id))throw new Error('Invalid match identifier');
+    const path = '/api/v1/device/plugins/matchday/games/'+id+suffix;
+    return this.fetchImpl(this.baseUrl+path, {method:'GET',headers:buildDeviceAuthHeaders(this.identity,'GET',path),
+      signal,redirect:'error',cache:'no-store',credentials:'omit'});
+  }
+
+  async matchdayWidget(id: string, signal: AbortSignal): Promise<string> {
+    const res=await this.getMatchday(id,'/widget',signal);
+    const raw=await boundedMatchdayBody(res,96<<10);
+    if(!res.headers.get('Content-Type')?.startsWith('text/html'))throw new Error('Invalid Matchday widget type');
+    return new TextDecoder().decode(raw);
+  }
+
+  async matchdayFrame(id: string, signal: AbortSignal): Promise<MatchdayFrame> {
+    const res=await this.getMatchday(id,'',signal);
+    const raw=await boundedMatchdayBody(res,64<<10);
+    if(!res.headers.get('Content-Type')?.startsWith('application/json'))throw new Error('Invalid Matchday frame type');
+    return JSON.parse(new TextDecoder().decode(raw)) as MatchdayFrame;
+  }
+
+  async matchdayLogo(id: string, logo: string, signal: AbortSignal): Promise<Blob> {
+    if(!/^\d{1,15}-[0-9a-f]{32}\.png$/.test(logo))throw new Error('Invalid Matchday image');
+    const res=await this.getMatchday(id,'/logos/'+logo,signal);
+    const raw=await boundedMatchdayBody(res,250000);
+    if(res.headers.get('Content-Type')!=='image/png')throw new Error('Invalid Matchday image type');
+    return new Blob([raw],{type:'image/png'});
+  }
+
   async fetchWayfinderBuilding(
     buildingId: string,
   ): Promise<WayfinderBuilding | null> {
@@ -759,8 +789,9 @@ function mapItem(
     src.url && src.url.trim().length > 0
       ? src.url
       : (asset?.download_path ?? '');
-  const resolvedUrl = signUrl(rawUrl);
   const rawType = (src.type ?? '').trim().toLowerCase();
+  const matchdayID = !src.media_id && ['web', 'plugin'].includes(rawType) ? matchdayIDFromPlaylistURL(rawUrl) : undefined;
+  const resolvedUrl = matchdayID ? '' : signUrl(rawUrl);
   const inferredBuildingId =
     src.wayfinder_building_id?.trim() || extractWayfinderBuildingId(rawUrl);
   const allowPermissions = resolveZoneItemIframeAllow(
@@ -809,6 +840,7 @@ function mapItem(
       ? buildingsById.get(inferredBuildingId)
       : undefined,
     allowPermissions,
+    matchdayID,
   };
 }
 

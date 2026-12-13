@@ -1,5 +1,10 @@
 # Changelog — WhySignage Web Player
 
+## v2.32.3
+
+- Adds the official Matchday scoreboard for WhySignage Core 2.54.7 and later.
+- Shows live scores and validated graphics on authorized displays without exposing device credentials to the widget.
+
 ## v2.30.0 (2026-12-07)
 ### Smart TV (Samsung Tizen, LG webOS) & Universal Browser Player con Hybrid PQC v2 e In-Store Radio
 - **Hybrid Post-Quantum Cryptography v2 (`src/crypto/`, `src/core/crypto-pqc.ts`, `src/core/pairing.ts`):** Verifica doppia `Ed25519 + ML-DSA-65` (FIPS 204) tramite `@noble/curves` e `@noble/post-quantum` caricati lazy dentro Web Worker (`pqc-worker.ts`) con anti-downgrade strict Base64URL, protezione anti-replay, Pairing QR v2 compatto (`whysignage://pair/v2`) e verifica SAS a 40 bit.

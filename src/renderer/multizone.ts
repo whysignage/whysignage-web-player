@@ -3,6 +3,7 @@ import { TamperDetectedError, type OfflineMediaCache } from '../core/cache';
 import { SntpClock, computeDeterministicPosition } from '../core/sync';
 import type { TelemetryWarningCode } from '../core/transport';
 import { ImageZoneRenderer } from './image';
+import { mountMatchday, type MatchdayReadClient } from './matchday';
 import { IframeZoneRenderer } from './iframe';
 import { VideoPool } from './video-pool';
 import { WayfinderZoneRenderer, type WayfinderBuilding } from './wayfinder';
@@ -29,6 +30,7 @@ export interface ZonePlaylistItem {
   wayfinderBuildingId?: string;
   wayfinderBuilding?: WayfinderBuilding;
   allowPermissions?: string;
+  matchdayID?: string;
 }
 
 export interface ZoneLayoutSpec {
@@ -54,6 +56,7 @@ export interface MultizoneOptions {
   wayfinderBuildingsById?: Record<string, WayfinderBuilding>;
   serverBaseUrl?: string;
   locale?: WebPlayerLocale;
+  matchdayClient?: () => MatchdayReadClient | null;
   onWarning?: (code: TelemetryWarningCode, detail?: string) => void;
   onSdkMessage?: (zoneId: string, type: string, payload: unknown) => void;
 }
@@ -73,6 +76,7 @@ export class MultizoneCompositor {
   private readonly wayfinderRenderer: WayfinderZoneRenderer;
   private readonly zoneContainers = new Map<string, HTMLElement>();
   private renderEpoch = 0;
+  private readonly matchdayZones = new Map<string, () => void>();
   private readonly zoneTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly opts: MultizoneOptions) {
@@ -170,6 +174,13 @@ export class MultizoneCompositor {
     this.opts.videoPool.release(zoneId);
     this.imageRenderer.release(zoneId);
     this.iframeRenderer.release(zoneId);
+    this.matchdayZones.get(zoneId)?.();
+    this.matchdayZones.delete(zoneId);
+    if(item.matchdayID){
+      const client=this.opts.matchdayClient?.();
+      if(container&&client)this.matchdayZones.set(zoneId,mountMatchday(container,item.matchdayID,client));
+      return;
+    }
 
     // Streams without a signed digest retain their explicit stream policy.
     if (item.sha256 === undefined && isRtspSource(item) && !this.opts.capabilities.capabilities.rtsp_native) {
@@ -276,6 +287,8 @@ export class MultizoneCompositor {
       clearTimeout(timer);
     }
     this.zoneTimers.clear();
+    for(const stop of this.matchdayZones.values())stop();
+    this.matchdayZones.clear();
     this.opts.videoPool.disposeAll();
     this.imageRenderer.disposeAll();
     this.iframeRenderer.disposeAll();
