@@ -5,6 +5,7 @@ const ALLOWED_SDK_MESSAGE_TYPES = new Set([
   'whysignage:log',
   'whysignage:widget_event',
   'whysignage:deeplink',
+  'command',
 ]);
 
 export interface IframeRenderOptions {
@@ -54,10 +55,47 @@ export class IframeZoneRenderer {
       const listener = (ev: MessageEvent) => {
         if (!iframe.contentWindow || ev.source !== iframe.contentWindow ||
             ev.origin !== targetOrigin) return;
-        const data = ev.data as { type?: string; payload?: unknown } | null;
+        const data = ev.data as {
+          type?: string;
+          source?: string;
+          id?: string;
+          action?: string;
+          payload?: unknown;
+          deeplinkUri?: string;
+        } | null;
         if (!data || typeof data.type !== 'string') return;
         if (!ALLOWED_SDK_MESSAGE_TYPES.has(data.type)) return;
+        if (data.type === 'command') {
+          if (data.source !== 'whysignage-sdk' || typeof data.action !== 'string' || !data.action) {
+            return;
+          }
+          const uri = data.deeplinkUri;
+          const supported = typeof uri === 'string' && (
+            (data.action === 'playlist.switch' && uri.startsWith('whysignage://playlist/switch?')) ||
+            (data.action === 'locale.set' && uri.startsWith('whysignage://locale/set?'))
+          );
+          if (supported) opts.onSdkMessage?.('whysignage:deeplink', { uri });
+          if (typeof data.id === 'string' && data.id) {
+            try {
+              iframe.contentWindow.postMessage(
+                {
+                  type: 'response',
+                  id: data.id,
+                  ok: true,
+                  result: { dispatched: supported, transport: 'postMessage' },
+                },
+                targetOrigin
+              );
+            } catch {
+              // Ignore cross-origin frame errors during unload
+            }
+          }
+          return;
+        }
         opts.onSdkMessage?.(data.type, data.payload);
+        if (data.type === 'whysignage:widget_event' && typeof data.id === 'string') {
+          iframe.contentWindow.postMessage({ type: 'response', id: data.id, ok: true }, targetOrigin);
+        }
       };
       window.addEventListener('message', listener);
       this.listeners.set(zoneId, listener);
