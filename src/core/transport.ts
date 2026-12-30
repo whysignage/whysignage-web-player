@@ -1,3 +1,4 @@
+import { canDecodeUhd, screenResolution } from './uhd';
 import type { DeviceCapabilitiesEnvelope } from './capabilities';
 import type { SntpClock } from './sync';
 
@@ -18,6 +19,7 @@ export interface WebTelemetryPayload {
   capability_warnings: TelemetryWarningCode[];
   device_capabilities: DeviceCapabilitiesEnvelope;
   screen_resolution: string;
+  supports_hevc: boolean;
 }
 
 export interface TransportOptions {
@@ -40,6 +42,22 @@ export class SignageTransport {
   private closed = false;
   private readonly warnings = new Set<TelemetryWarningCode>();
   private decodeErrors = 0;
+  private uhdResolution = '';
+  private probedResolution = '';
+
+  private sendTelemetry(): void {
+    const payload = this.buildHeartbeatPayload();
+    this.send('telemetry', payload);
+    const resolution = payload.screen_resolution;
+    if (resolution === this.probedResolution) return;
+    this.probedResolution = resolution;
+    this.uhdResolution = '';
+    void canDecodeUhd(resolution).then((supported) => {
+      if (!supported || this.closed || this.probedResolution !== resolution) return;
+      this.uhdResolution = resolution;
+      this.send('telemetry', this.buildHeartbeatPayload());
+    });
+  }
 
   constructor(private readonly opts: TransportOptions) {}
 
@@ -62,8 +80,8 @@ export class SignageTransport {
       decode_errors: this.decodeErrors,
       capability_warnings: [...this.warnings],
       device_capabilities: this.opts.capabilities,
-      screen_resolution:
-        typeof screen !== 'undefined' ? `${screen.width}x${screen.height}` : '1920x1080',
+      screen_resolution: screenResolution(),
+      supports_hevc: this.uhdResolution === screenResolution() && this.decodeErrors === 0,
     };
   }
 
@@ -76,9 +94,9 @@ export class SignageTransport {
     this.ws.onopen = () => {
       this.reconnectAttempt = 0;
       this.send('sntp_ping', { t1_ms: Date.now() });
-      this.send('telemetry', this.buildHeartbeatPayload());
+      this.sendTelemetry();
       this.heartbeatTimer = setInterval(() => {
-        this.send('telemetry', this.buildHeartbeatPayload());
+        this.sendTelemetry();
       }, this.opts.heartbeatIntervalMs ?? 30_000);
     };
     this.ws.onmessage = (ev) => {

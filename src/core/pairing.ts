@@ -1,3 +1,4 @@
+import { screenResolution } from './uhd';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
@@ -131,8 +132,7 @@ export async function buildPairRequestPayload(params: {
     code_commitment: commitmentHex,
     hostname: params.hostname || `WebPlayer-${params.capabilities.platform}`,
     os_type: params.capabilities.platform,
-    resolution:
-      typeof screen !== 'undefined' ? `${screen.width}x${screen.height}` : '1920x1080',
+    resolution: screenResolution(),
     app_version: '2.30.0',
   };
 }
